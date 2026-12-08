@@ -12,6 +12,11 @@ const out = val('-o');
 const log = process.env.FAKE_YTDLP_LOG;
 if (log) fs.appendFileSync(log, JSON.stringify({ proxy, cookies: !!val('--cookies'), format: val('-f') }) + '\n');
 
+if (/badauth/.test(proxy)) {
+  process.stderr.write(`ERROR: Unable to connect to proxy ('Tunnel connection failed: 407 Proxy Authentication Required') ${proxy}
+`);
+  process.exit(1);
+}
 if (/private/.test(url)) {
   process.stderr.write('ERROR: [youtube] abc: Private video. Sign in if you\'ve been granted access to this video\n');
   process.exit(1);

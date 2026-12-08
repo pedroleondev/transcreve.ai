@@ -118,6 +118,9 @@ async function downloadDirect(url, destPath, maxBytes, onProgress) {
 // de conta logada viram plano B opcional do admin. O proxy vem do painel admin
 // (cifrado, via proxyProvider) ou do env YTDLP_PROXY.
 const BOT_CHECK = /confirm you.?re not a bot|sign in to confirm/i;
+// Senha errada ou sem saldo no provedor do proxy (HTTP 407 no túnel).
+const PROXY_AUTH = /\b407\b|Proxy Authentication/i;
+const PROXY_AUTH_MSG = 'O proxy recusou a autenticação (407): confira a senha e o saldo do proxy residencial em Admin → YouTube (na Apify: Proxy → Connection).';
 
 // Áudio ~50–80 kbps basta para o Whisper (que reamostra para 16 kHz mono) e
 // corta a banda do proxy: ~0,5 MB por minuto em vez de vídeo inteiro.
@@ -260,6 +263,10 @@ function runYtDlp(url, destPrefix, maxBytes, attempt, onProgress) {
         reject(Object.assign(new Error('O YouTube bloqueou o download (verificação anti-robô).'), { botCheck: true }));
         return;
       }
+      if (attempt.via === 'proxy' && PROXY_AUTH.test(tail)) {
+        reject(new Error(PROXY_AUTH_MSG));
+        return;
+      }
       if (/private video|video unavailable|has been removed|copyright|age.?restrict|confirm your age|members.?only|not available in your country/i.test(tail)) {
         reject(Object.assign(new Error(`Download falhou (o vídeo é privado, foi removido ou tem restrição de idade/região). Detalhes: ${last}`), { permanent: true }));
         return;
@@ -338,7 +345,9 @@ async function checkYoutubeAccess(url, tmpDir) {
         child.on('error', e => resolve({ ok: false, via: attempt.via, error: redact(e.message) }));
         child.on('close', code => resolve(code === 0
           ? { ok: true, via: attempt.via, title: out.trim().split('\n').pop(), ms: Date.now() - started }
-          : { ok: false, via: attempt.via, bot_check: BOT_CHECK.test(err), error: redact(err.split('\n').filter(Boolean).pop() || `yt-dlp saiu com código ${code}`) }));
+          : (attempt.via === 'proxy' && PROXY_AUTH.test(err))
+            ? { ok: false, via: attempt.via, bot_check: false, proxy_auth: true, error: PROXY_AUTH_MSG }
+            : { ok: false, via: attempt.via, bot_check: BOT_CHECK.test(err), error: redact(err.split('\n').filter(Boolean).pop() || `yt-dlp saiu com código ${code}`) }));
       });
       if (last.ok) break;
     }

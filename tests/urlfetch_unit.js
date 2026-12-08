@@ -99,3 +99,21 @@ test('vídeo privado não insiste em outras rotas', { skip: isWin && 'yt-dlp fal
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('senha do proxy recusada (407) vira mensagem clara, sem a senha', { skip: isWin && 'yt-dlp falso precisa de shebang (Linux/CI)' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falou-uf-'));
+  process.env.YTDLP_BIN = fake;
+  process.env.FAKE_YTDLP_LOG = path.join(dir, 'calls.log');
+  urlfetch.proxyProvider = async () => 'http://badauth:SEGREDO@proxy.example:8000';
+  urlfetch.cookieProvider = async () => null;
+  try {
+    await assert.rejects(urlfetch.downloadFromUrl('https://www.youtube.com/watch?v=abc', dir, 1e8),
+      (e) => /recusou a autenticação \(407\)/.test(e.message) && !/SEGREDO/.test(e.message));
+    const check = await urlfetch.checkYoutubeAccess('https://www.youtube.com/watch?v=abc', dir);
+    assert.strictEqual(check.ok, false);
+    assert.strictEqual(check.proxy_auth, true);
+    assert.ok(!JSON.stringify(check).includes('SEGREDO'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
