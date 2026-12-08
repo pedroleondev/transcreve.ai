@@ -1031,7 +1031,9 @@ app.post('/api/transcriptions/:id/retry', authenticateToken, requireUsageAccess,
     if (!row) return res.status(404).json({ error: 'Transcrição não encontrada.' });
     if (!['failed', 'completed_with_errors'].includes(row.status)) return res.status(409).json({error: 'O job nao esta disponivel para reprocessamento.'});
     // Link cujo download falhou: não há arquivo — tentar de novo é baixar de novo.
-    if (!row.file_path && /^https?:\/\//i.test(String(row.file_name || ''))) {
+    const fileRow = await getAsync('SELECT file_name, file_path FROM transcriptions WHERE id = ?', [row.id]);
+    if (!fileRow.file_path && /^https?:\/\//i.test(String(fileRow.file_name || ''))) {
+      row.file_name = fileRow.file_name;
       const { maxFileSizeMb, maxDurationHours } = await getLimitSettings();
       let downloaded;
       try {
