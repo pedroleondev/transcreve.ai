@@ -959,8 +959,8 @@
               <div id="glossary-list" class="space-y-1 max-h-48 overflow-y-auto custom-scrollbar"></div>
             </div>
 
-            <!-- YouTube: cookies de conta logada (o YouTube bloqueia o IP do servidor) -->
-            <div class="mt-6 bg-red-50/60 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-2xl p-4 space-y-3">
+            <!-- YouTube: proxy/cookies — OCULTO desde 08/12/2026 (link do YouTube desativado; só arquivos) -->
+            <div class="hidden mt-6 bg-red-50/60 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-2xl p-4 space-y-3">
               <span class="font-bold text-red-900 dark:text-red-300 text-xs flex items-center gap-1"><i data-lucide="video" class="w-3.5 h-3.5"></i> YouTube — download de vídeos</span>
               <p class="text-[10px] text-brand-muted dark:text-brand-muted">O YouTube bloqueia downloads vindos de servidores ("confirme que você não é um robô"). O caminho principal é um <b>proxy residencial</b>: o servidor baixa só o áudio (~0,5 MB por minuto de vídeo) passando por IPs domésticos. Na Apify: Proxy → Connection → copie a <b>senha</b> e cole abaixo (ou cole uma URL completa <code>http://usuario:senha@host:porta</code> de outro provedor). Fica cifrado no banco.</p>
               <div id="yt-proxy-status" class="text-[11px] font-semibold text-brand-ink dark:text-brand-ink">Carregando…</div>
@@ -1250,8 +1250,8 @@
           <div id="selected-files-preview" class="mt-3 text-xs text-blue-600 dark:text-blue-300 font-semibold"></div>
         </div>
 
-        <!-- T-11: transcrição por link (YouTube/Vimeo ou URL direta de arquivo) -->
-        <div class="border border-brand-line dark:border-brand-line rounded-2xl p-4 space-y-2 bg-brand-canvas dark:bg-brand-canvas">
+        <!-- T-11: transcrição por link — OCULTO desde 08/12/2026 (decisão do dono: só arquivos; YouTube bloqueia o servidor) -->
+        <div class="hidden border border-brand-line dark:border-brand-line rounded-2xl p-4 space-y-2 bg-brand-canvas dark:bg-brand-canvas">
           <label class="block text-xs font-bold text-brand-ink dark:text-brand-ink flex items-center space-x-1.5">
             <i data-lucide="link" class="w-4 h-4 text-blue-600 dark:text-blue-300"></i>
             <span>Ou cole um link</span>
@@ -1786,6 +1786,6 @@
   </div>
 
   <script src="/languages.js"></script>
-  <script src="app.js?v=3.19.0"></script>
+  <script src="app.js?v=3.20.0"></script>
 </body>
 </html>

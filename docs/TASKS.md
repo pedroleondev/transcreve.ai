@@ -50,7 +50,7 @@
 | T-37 | Edição de transcrição em qualquer modo + correção rápida de palavra (selecionar → corrigir) | 🔴 P0 | DONE |
 | T-38 | Dicionário pessoal de correções com aprendizado (determinístico + fuzzy via IA/JEV) + comunidade opt-in | 🔴 P0 | DOING |
 | T-39 | Programa de afiliados (link pessoal, desconto na indicação, comissão) — fase 2 da comunidade | 🟡 P2 | TODO |
-| T-40 | YouTube sem cookies: download só de áudio via proxy residencial (Apify Proxy) + progresso da importação | 🔴 P0 | DOING |
+| T-40 | YouTube sem cookies: download só de áudio via proxy residencial (Apify Proxy) + progresso da importação | — | ENCERRADA (YouTube desativado) |
 | T-41 | SRT com segmentação configurável (máx. palavras/segundos/caracteres, quebra por frase) | 🟡 P2 | TODO |
 
 **Ordeiro de execução (remodelado 28/09 — virada SaaS):** **T-08** (Postgres, fundação) → T-07 (cotas) → T-13 (export em massa) → T-28 (landing/cadastro) → T-27 (Asaas) → T-32 (deploy) → T-29 (UX/UI, pode correr em paralelo desde a Fase 1) → T-09 · T-11 · T-30 → T-26 → T-21 · T-22 · T-31 · T-33.
@@ -980,6 +980,8 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 ---
 
 ### T-40 — YouTube sem cookies (proxy residencial, só áudio)
+
+> **ENCERRADA em 08/12/2026 — decisão do dono: link do YouTube não é mais aceito; só arquivos.** Testes em produção: o YouTube bloqueia a KVM2 em IPv4 **e** IPv6 (rede da Hostinger inteira), o grupo de datacenter da Apify levou 403 e o residencial não funcionou. O dono recusou nó de saída residencial próprio. `classifyUrl` recusa youtube.com/youtu.be com "baixe o vídeo e envie o arquivo"; o campo de link e o cartão de proxy/cookies ficam ocultos na UI. Upload de vídeo (MP4 etc.) segue o fluxo normal: ffmpeg extrai o áudio, fatia e transcreve. O código de proxy/cookies/importação em segundo plano continua (serve Vimeo e links diretos pela API).
 
 **Por quê:** cookies não escalam para ~1.000 usuários. Benchmark do concorrente em [benchmark-turboscribe.md](benchmark-turboscribe.md): ele baixa o áudio no servidor (sem legenda do YouTube) e transcreve com Whisper.
 **Contexto:** `services/urlfetch.js` (`downloadWithYtDlp`, `YTDLP_PROXY`), `deploy/portainer-stack.yml`.

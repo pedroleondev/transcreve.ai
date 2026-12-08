@@ -54,11 +54,14 @@ function classifyUrl(rawUrl) {
   }
   const isYoutube = host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com' || host === 'youtu.be' || host === 'music.youtube.com';
   const isVimeo = host === 'vimeo.com' || host === 'www.vimeo.com';
-  if (isYoutube || isVimeo) return { kind: isYoutube ? 'youtube' : 'vimeo' };
+  // 08/12/2026: o YouTube bloqueia o IP do servidor (v4 e v6) — decisão do dono:
+  // link do YouTube não é mais aceito; o usuário baixa o vídeo e envia o arquivo.
+  if (isYoutube) return { error: 'Links do YouTube não são aceitos. Baixe o vídeo (ou só o áudio) e envie o arquivo: o Falou.ai extrai o áudio e transcreve.' };
+  if (isVimeo) return { kind: 'vimeo' };
   const ext = path.extname(parsed.pathname).toLowerCase();
   if (DIRECT_MEDIA_EXT.includes(ext)) return { kind: 'direct', ext };
   return {
-    error: 'Domínio não suportado. Use um link do YouTube ou Vimeo, ou um link direto de arquivo de áudio/vídeo (.mp3, .mp4, .wav, .ogg…).'
+    error: 'Domínio não suportado. Use um link do Vimeo ou um link direto de arquivo de áudio/vídeo (.mp3, .mp4, .wav, .ogg…).'
   };
 }
 

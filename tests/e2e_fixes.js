@@ -77,27 +77,10 @@ async function upload(token, filePath, name) {
     check('dicionário aplicado automaticamente na nova transcrição', d2 && /PALAVRA-CORRIGIDA/.test(d2.raw_text || ''), `termo="${firstWord}"`);
   }
 
-  // 6. YouTube sem cookies → mensagem clara; retry não manda /app ao ffmpeg
+  // 6. YouTube: não aceito (só arquivos)
   const yt = await api('POST', '/api/transcribe/url', { token, json: { url: 'https://www.youtube.com/watch?v=a266oQWv7FQ', language: 'pt', mode: 'max' } });
-  const ytRow = yt.data && yt.data.data && yt.data.data[0];
-  // T-40: a importação roda em segundo plano — responde na hora com stage 'downloading'.
-  check('link responde na hora (importação em segundo plano)', yt.status === 202 && ytRow && ytRow.status === 'processing' && ytRow.stage === 'downloading', JSON.stringify(yt.data).slice(0, 160));
-  const waitFinal = async (id) => {
-    for (let i = 0; i < 90; i++) {
-      const s = await api('GET', `/api/transcriptions/${id}/status`, { token });
-      if (s.data && ['failed', 'pending', 'completed'].includes(s.data.status)) return s.data;
-      await new Promise(r => setTimeout(r, 2000));
-    }
-    return null;
-  };
-  if (ytRow) {
-    const fin = await waitFinal(ytRow.id);
-    check('YouTube bloqueado vira erro explicativo', fin && fin.status === 'failed' && /proxy|anti-robô/i.test(fin.error_message || ''), (fin && fin.error_message || 'timeout').slice(0, 160));
-    const rt = await api('POST', `/api/transcriptions/${ytRow.id}/retry`, { token });
-    check('tentar de novo em link: baixa de novo em segundo plano', rt.status === 200 && rt.data.redownloading === true, `${rt.status} ${JSON.stringify(rt.data).slice(0, 100)}`);
-    const fin2 = await waitFinal(ytRow.id);
-    check('retry termina com erro claro (sem ffmpeg em /app)', fin2 && fin2.status === 'failed' && !/\/app/.test(fin2.error_message || ''), (fin2 && fin2.error_message || 'timeout').slice(0, 120));
-  }
+  // 08/12/2026: link do YouTube desativado — recusa na hora, sem criar linha.
+  check('link do YouTube recusado com instrução (400)', yt.status === 400 && /envie o arquivo/i.test(yt.data && yt.data.error || ''), `${yt.status} ${JSON.stringify(yt.data).slice(0, 140)}`);
 
   // 6b. Proxy residencial: validação, cifragem, não vazamento da senha
   const badProxy = await api('PUT', '/api/admin/youtube-proxy', { token, json: { proxy: 'não é proxy!' } });

@@ -187,14 +187,7 @@ servidor: falou-deploy.timer (1 min) ─► git fetch ─► espera CI verde
   para isso, restaurar o backup pré-deploy.
 - Uma réplica e stop-first implicam ~20 s de indisponibilidade por deploy.
 
-**YouTube:** o YouTube bloqueia downloads vindos de IP de datacenter. Caminho
-principal (T-40): **proxy residencial**. O admin cola a senha do Apify Proxy
-(Apify → Proxy → Connection) em Admin → Configurações → "YouTube — download de
-vídeos" e usa "Testar download". O servidor baixa só o áudio (~0,5 MB por minuto
-de vídeo), tenta o proxy duas vezes (cada conexão sai por um IP residencial novo)
-e só então os cookies, que viraram plano B opcional. Senha e cookies ficam
-cifrados com APP_SECRET_KEY e nunca saem pela API. A importação do link roda em
-segundo plano e mostra o percentual na lista.
+**YouTube:** desativado desde 08/12/2026. O YouTube bloqueia o IP do servidor (IPv4 e IPv6 da Hostinger); o usuário baixa o vídeo por fora e envia o arquivo, e o servidor extrai o áudio com ffmpeg. Links do Vimeo e links diretos de arquivo continuam aceitos pela API.
 
 **Backup no host** (guardar também fora da KVM e proteger os segredos):
 
