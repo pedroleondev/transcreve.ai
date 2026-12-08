@@ -15,6 +15,9 @@ function createQueueWorker({runAsync, getAsync, allAsync, processJob, concurrenc
   let ticking = false, stopped = false, interval;
   async function recoverInterrupted() {
     // Executado uma vez no boot, antes de iniciar os slots. Blocos done ficam intactos.
+    // T-40: importação de link interrompida não tem arquivo — falha com instrução
+    // (o "Tentar de novo" baixa outra vez) em vez de voltar para a fila.
+    await runAsync("UPDATE transcriptions SET status = 'failed', stage = NULL, progress = 0, worker_started_at = NULL, error_message = 'A importação do link foi interrompida (o servidor reiniciou). Clique em \"Tentar de novo\".' WHERE status = 'processing' AND stage = 'downloading'");
     await runAsync("UPDATE transcriptions SET status = CASE WHEN worker_attempts >= ? THEN 'failed' ELSE 'pending' END, stage = NULL, worker_started_at = NULL, error_message = 'Execucao interrompida; recuperacao no boot' WHERE status = 'processing'", [maxAttempts]);
   }
   async function claimNext() {

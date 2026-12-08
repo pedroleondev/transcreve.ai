@@ -80,11 +80,37 @@ async function upload(token, filePath, name) {
   // 6. YouTube sem cookies → mensagem clara; retry não manda /app ao ffmpeg
   const yt = await api('POST', '/api/transcribe/url', { token, json: { url: 'https://www.youtube.com/watch?v=a266oQWv7FQ', language: 'pt', mode: 'max' } });
   const ytRow = yt.data && yt.data.data && yt.data.data[0];
-  check('YouTube bloqueado vira erro explicativo', ytRow && ytRow.status === 'failed' && /cookies|anti-robô/i.test(ytRow.error_message || ''), (ytRow && ytRow.error_message || JSON.stringify(yt.data)).slice(0, 160));
+  // T-40: a importação roda em segundo plano — responde na hora com stage 'downloading'.
+  check('link responde na hora (importação em segundo plano)', yt.status === 202 && ytRow && ytRow.status === 'processing' && ytRow.stage === 'downloading', JSON.stringify(yt.data).slice(0, 160));
+  const waitFinal = async (id) => {
+    for (let i = 0; i < 90; i++) {
+      const s = await api('GET', `/api/transcriptions/${id}/status`, { token });
+      if (s.data && ['failed', 'pending', 'completed'].includes(s.data.status)) return s.data;
+      await new Promise(r => setTimeout(r, 2000));
+    }
+    return null;
+  };
   if (ytRow) {
+    const fin = await waitFinal(ytRow.id);
+    check('YouTube bloqueado vira erro explicativo', fin && fin.status === 'failed' && /proxy|anti-robô/i.test(fin.error_message || ''), (fin && fin.error_message || 'timeout').slice(0, 160));
     const rt = await api('POST', `/api/transcriptions/${ytRow.id}/retry`, { token });
-    check('tentar de novo em link: baixa de novo (sem ffmpeg em /app)', rt.status === 502 && /cookies|anti-robô/i.test(rt.data.error || ''), `${rt.status} ${(rt.data && rt.data.error || '').slice(0, 100)}`);
+    check('tentar de novo em link: baixa de novo em segundo plano', rt.status === 200 && rt.data.redownloading === true, `${rt.status} ${JSON.stringify(rt.data).slice(0, 100)}`);
+    const fin2 = await waitFinal(ytRow.id);
+    check('retry termina com erro claro (sem ffmpeg em /app)', fin2 && fin2.status === 'failed' && !/\/app/.test(fin2.error_message || ''), (fin2 && fin2.error_message || 'timeout').slice(0, 120));
   }
+
+  // 6b. Proxy residencial: validação, cifragem, não vazamento da senha
+  const badProxy = await api('PUT', '/api/admin/youtube-proxy', { token, json: { proxy: 'não é proxy!' } });
+  check('proxy inválido recusado (400)', badProxy.status === 400);
+  const okProxy = await api('PUT', '/api/admin/youtube-proxy', { token, json: { proxy: 'apify_proxy_SENHAFALSA123' } });
+  check('senha do Apify vira proxy residencial', okProxy.status === 200 && okProxy.data.configured === true && okProxy.data.provider === 'apify', JSON.stringify(okProxy.data).slice(0, 160));
+  const getProxy = await api('GET', '/api/admin/youtube-proxy', { token });
+  const pubP = await api('GET', '/api/settings');
+  const admP = await api('GET', '/api/admin/settings', { token });
+  check('senha do proxy não vaza', ![getProxy.data, pubP.data, admP.data].some(d => JSON.stringify(d).includes('SENHAFALSA') || JSON.stringify(d).includes('youtube_proxy')));
+  const testP = await api('POST', '/api/admin/youtube-cookies/test', { token, json: {} });
+  check('teste com proxy falso responde sem vazar a senha', testP.status === 200 && testP.data.ok === false && testP.data.proxy === true && !JSON.stringify(testP.data).includes('SENHAFALSA'), JSON.stringify(testP.data).slice(0, 200));
+  await api('DELETE', '/api/admin/youtube-proxy', { token });
 
   // 7. Cookies do YouTube: validação, cifragem e não vazamento
   const bad = await api('PUT', '/api/admin/youtube-cookies', { token, json: { cookies: 'qualquer coisa' } });
@@ -96,7 +122,7 @@ async function upload(token, filePath, name) {
   const adm = await api('GET', '/api/admin/settings', { token });
   check('cookies não vazam em /api/settings nem /api/admin/settings', !JSON.stringify(pub.data).includes('youtube_cookies') && !JSON.stringify(adm.data).includes('youtube_cookies'));
   const test = await api('POST', '/api/admin/youtube-cookies/test', { token, json: {} });
-  check('teste de cookies responde com diagnóstico', test.status === 200 && typeof test.data.ok === 'boolean' && test.data.cookies === true, JSON.stringify(test.data).slice(0, 160));
+  check('teste de cookies responde com diagnóstico', test.status === 200 && typeof test.data.ok === 'boolean' && test.data.cookies === true && test.data.via === 'cookies', JSON.stringify(test.data).slice(0, 160));
   await api('DELETE', '/api/admin/youtube-cookies', { token });
 
   // 8. Aprimoramento com JEV (mock): roda e registra o veredicto do juiz

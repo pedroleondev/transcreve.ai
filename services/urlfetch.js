@@ -85,9 +85,10 @@ function followGet(url, redirectsLeft = 5) {
 }
 
 // Baixa link direto de arquivo, abortando se passar de maxBytes.
-async function downloadDirect(url, destPath, maxBytes) {
+async function downloadDirect(url, destPath, maxBytes, onProgress) {
   const res = await followGet(url);
   const nameFromUrl = decodeURIComponent(path.basename(new URL(url).pathname) || 'arquivo-do-link');
+  const total = Number(res.headers['content-length']) || 0;
   let received = 0;
   const out = fs.createWriteStream(destPath);
   try {
@@ -99,6 +100,7 @@ async function downloadDirect(url, destPath, maxBytes) {
           return;
         }
         out.write(chunk);
+        if (onProgress && total) onProgress(Math.min(99, Math.floor((received / total) * 100)));
       });
       res.on('end', resolve);
       res.on('error', reject);
@@ -110,13 +112,40 @@ async function downloadDirect(url, destPath, maxBytes) {
   return { fileName: nameFromUrl, size: received };
 }
 
-// O YouTube bloqueia IPs de datacenter ("Sign in to confirm you're not a bot").
-// Saída: cookies de uma conta logada (formato Netscape, colados pelo admin no
-// painel e guardados cifrados) e/ou proxy (YTDLP_PROXY). O yt-dlp reescreve o
-// arquivo de cookies, então cada download usa uma cópia temporária.
+// T-40 — YouTube sem cookies. O YouTube bloqueia IP de datacenter ("Sign in to
+// confirm you're not a bot"). Caminho principal (igual ao do mercado): baixar
+// SÓ O ÁUDIO por um proxy residencial (Apify Proxy, grupo RESIDENTIAL). Cookies
+// de conta logada viram plano B opcional do admin. O proxy vem do painel admin
+// (cifrado, via proxyProvider) ou do env YTDLP_PROXY.
 const BOT_CHECK = /confirm you.?re not a bot|sign in to confirm/i;
 
+// Áudio ~50–80 kbps basta para o Whisper (que reamostra para 16 kHz mono) e
+// corta a banda do proxy: ~0,5 MB por minuto em vez de vídeo inteiro.
+const AUDIO_FORMAT = 'bestaudio[abr<=80]/worstaudio/bestaudio/best';
+
 function cookieProviderFn() { return module.exports.cookieProvider; }
+function proxyProviderFn() { return module.exports.proxyProvider; }
+
+// Aceita URL completa (http://user:pass@host:port) ou só a senha do Apify Proxy.
+function buildProxyUrl(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return null;
+  if (/^(https?|socks5h?):\/\//i.test(v)) return v;
+  if (/^[\w-]{6,200}$/.test(v)) return `http://groups-RESIDENTIAL:${v}@proxy.apify.com:8000`;
+  return null;
+}
+
+// Nunca expor a senha do proxy em mensagens/logs.
+function redact(text) {
+  return String(text || '').replace(/(\/\/)[^\s/@]+@/g, '$1***@');
+}
+
+async function resolveProxy() {
+  const provider = proxyProviderFn();
+  let raw = '';
+  try { raw = provider ? String((await provider()) || '') : ''; } catch (_) { raw = ''; }
+  return buildProxyUrl(raw) || buildProxyUrl(process.env.YTDLP_PROXY);
+}
 
 async function prepareCookies(destPrefix) {
   const provider = cookieProviderFn();
@@ -131,64 +160,123 @@ async function prepareCookies(destPrefix) {
   return file;
 }
 
-// Baixa YouTube/Vimeo com yt-dlp (áudio de melhor qualidade; --no-playlist =
-// uma URL = uma transcrição, conforme escopo da T-11).
-async function downloadWithYtDlp(url, destPrefix, maxBytes) {
+// Ordem das tentativas. YouTube: proxy (2x — cada conexão sai por um IP
+// residencial novo) → cookies → direto. Outros sites: direto → proxy.
+function planAttempts(kind, proxy, cookiesFile) {
+  const attempts = [];
+  if (kind === 'youtube') {
+    if (proxy) attempts.push({ via: 'proxy', proxy }, { via: 'proxy', proxy });
+    if (cookiesFile) attempts.push({ via: 'cookies', cookiesFile });
+    if (!attempts.length) attempts.push({ via: 'direct' });
+  } else {
+    attempts.push({ via: 'direct' });
+    if (proxy) attempts.push({ via: 'proxy', proxy });
+  }
+  return attempts;
+}
+
+async function downloadWithYtDlp(url, kind, destPrefix, maxBytes, onProgress) {
+  const proxy = await resolveProxy();
   const cookiesFile = await prepareCookies(destPrefix);
+  const attempts = planAttempts(kind, proxy, cookiesFile);
+  let lastError;
   try {
-    await runYtDlp(url, destPrefix, maxBytes, cookiesFile);
+    for (const attempt of attempts) {
+      try {
+        await runYtDlp(url, destPrefix, maxBytes, attempt, onProgress);
+        return attempt.via;
+      } catch (e) {
+        lastError = e;
+        // Erro definitivo do vídeo (privado, removido…) não melhora com outra rota.
+        if (e.permanent) break;
+        await removeLeftovers(destPrefix);
+      }
+    }
   } finally {
     if (cookiesFile) await fs.promises.unlink(cookiesFile).catch(() => {});
   }
+  if (lastError && lastError.botCheck) {
+    lastError.message = proxy
+      ? 'O YouTube recusou o download mesmo pelo proxy residencial. Tente de novo em alguns minutos; se continuar, o administrador deve conferir o saldo/senha do proxy em Admin → YouTube. Enquanto isso, baixe o vídeo e envie o arquivo.'
+      : 'O YouTube bloqueou o download a partir do servidor (verificação anti-robô). O administrador precisa configurar o proxy residencial em Admin → YouTube. Enquanto isso, baixe o vídeo e envie o arquivo.';
+  }
+  throw lastError;
 }
 
-function runYtDlp(url, destPrefix, maxBytes, cookiesFile) {
+async function removeLeftovers(destPrefix) {
+  const dir = path.dirname(destPrefix);
+  const base = path.basename(destPrefix) + '.';
+  const leftovers = fs.readdirSync(dir).filter(f => f.startsWith(base) && !f.endsWith('.cookies.txt'));
+  await Promise.all(leftovers.map(f => fs.promises.unlink(path.join(dir, f)).catch(() => {})));
+}
+
+function runYtDlp(url, destPrefix, maxBytes, attempt, onProgress) {
   return new Promise((resolve, reject) => {
     const args = [
-      '--no-playlist', '--no-progress', '--no-warnings',
-      '-f', 'bestaudio/best',
+      '--no-playlist', '--no-warnings', '--newline',
+      '--progress-template', 'download:FALOU %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s',
+      '-f', AUDIO_FORMAT,
       '--max-filesize', String(maxBytes),
       '--write-info-json', '--no-clean-info-json',
       // yt-dlp recente precisa de um runtime JS para os desafios do YouTube;
       // o Node da imagem serve.
       '--js-runtimes', 'node',
+      '--socket-timeout', '30', '--retries', '3',
       '-o', destPrefix + '.%(ext)s'
     ];
-    if (cookiesFile) args.push('--cookies', cookiesFile);
-    if (process.env.YTDLP_PROXY) args.push('--proxy', process.env.YTDLP_PROXY);
+    if (attempt.cookiesFile) args.push('--cookies', attempt.cookiesFile);
+    if (attempt.proxy) args.push('--proxy', attempt.proxy);
     args.push(url);
-    const child = spawn(process.env.YTDLP_BIN || 'yt-dlp', args, { timeout: 600000 });
+    const child = spawn(process.env.YTDLP_BIN || 'yt-dlp', args, { timeout: 1800000 });
     let stderrTail = '';
+    let stdoutBuf = '';
+    let lastPct = -1;
+    child.stdout.on('data', (d) => {
+      stdoutBuf += d.toString();
+      const lines = stdoutBuf.split('\n');
+      stdoutBuf = lines.pop();
+      for (const line of lines) {
+        const m = line.match(/^FALOU (\d+) (\S+) (\S+)/);
+        if (!m || !onProgress) continue;
+        const total = Number(m[2]) || Number(m[3]) || 0;
+        if (!total) continue;
+        const pct = Math.min(99, Math.floor((Number(m[1]) / total) * 100));
+        if (pct !== lastPct) { lastPct = pct; onProgress(pct); }
+      }
+    });
     child.stderr.on('data', (d) => { stderrTail = (stderrTail + d.toString()).slice(-800); });
     child.on('error', (err) => {
       if (err.code === 'ENOENT') {
-        reject(new Error('O componente de download (yt-dlp) não está instalado no servidor. Fale com o administrador.'));
+        reject(Object.assign(new Error('O componente de download (yt-dlp) não está instalado no servidor. Fale com o administrador.'), { permanent: true }));
         return;
       }
       reject(new Error(`Falha ao iniciar o download: ${err.message}`));
     });
     child.on('close', (code) => {
-      if (code !== 0) {
-        if (BOT_CHECK.test(stderrTail)) {
-          reject(new Error(cookiesFile
-            ? 'O YouTube recusou o download mesmo com os cookies configurados (podem ter expirado). O administrador deve exportar cookies novos em Admin → YouTube. Enquanto isso, baixe o vídeo e envie o arquivo.'
-            : 'O YouTube bloqueou o download a partir do servidor (verificação anti-robô). O administrador precisa configurar os cookies do YouTube em Admin → YouTube. Enquanto isso, baixe o vídeo e envie o arquivo.'));
-          return;
-        }
-        const cause = /private|sign in|login|removed|unavailable|not available|copyright|age/i.test(stderrTail)
-          ? 'o vídeo é privado, foi removido ou exige login/idade.'
-          : 'não foi possível baixar o conteúdo do link.';
-        reject(new Error(`Download falhou (${cause}) Detalhes: ${stderrTail.split('\n').filter(Boolean).pop() || 'sem detalhes'}`));
+      if (code === 0) { resolve(); return; }
+      const tail = redact(stderrTail);
+      const last = tail.split('\n').filter(Boolean).pop() || 'sem detalhes';
+      if (BOT_CHECK.test(tail)) {
+        reject(Object.assign(new Error('O YouTube bloqueou o download (verificação anti-robô).'), { botCheck: true }));
         return;
       }
-      resolve();
+      if (/private video|video unavailable|has been removed|copyright|age.?restrict|confirm your age|members.?only|not available in your country/i.test(tail)) {
+        reject(Object.assign(new Error(`Download falhou (o vídeo é privado, foi removido ou tem restrição de idade/região). Detalhes: ${last}`), { permanent: true }));
+        return;
+      }
+      if (/File is larger than max-filesize/i.test(tail)) {
+        reject(Object.assign(new Error(`O áudio do link é maior que o limite de ${Math.round(maxBytes / (1024 * 1024))} MB.`), { permanent: true }));
+        return;
+      }
+      reject(new Error(`Download falhou (não foi possível baixar o conteúdo do link${attempt.via === 'proxy' ? ' pelo proxy' : ''}). Detalhes: ${last}`));
     });
   });
 }
 
 // Ponto de entrada: baixa a URL para dentro de dir e devolve
-// { filePath, fileName, size } com o arquivo final.
-async function downloadFromUrl(rawUrl, dir, maxBytes) {
+// { filePath, fileName, size, via } com o arquivo final.
+// onProgress(pct 0–99) é opcional (usado pela importação em segundo plano).
+async function downloadFromUrl(rawUrl, dir, maxBytes, onProgress) {
   const cls = classifyUrl(rawUrl);
   if (cls.error) throw Object.assign(new Error(cls.error), { statusHint: 400 });
   const id = `url-${Date.now()}-${Math.round(Math.random() * 1e9)}`;
@@ -196,8 +284,8 @@ async function downloadFromUrl(rawUrl, dir, maxBytes) {
   if (cls.kind === 'direct') {
     const destPath = path.join(dir, id + cls.ext);
     try {
-      const { fileName, size } = await downloadDirect(rawUrl, destPath, maxBytes);
-      return { filePath: destPath, fileName, size };
+      const { fileName, size } = await downloadDirect(rawUrl, destPath, maxBytes, onProgress);
+      return { filePath: destPath, fileName, size, via: 'direct' };
     } catch (e) {
       await fs.promises.unlink(destPath).catch(() => {});
       throw e;
@@ -205,12 +293,12 @@ async function downloadFromUrl(rawUrl, dir, maxBytes) {
   }
 
   const destPrefix = path.join(dir, id);
+  let via;
   try {
-    await downloadWithYtDlp(rawUrl, destPrefix, maxBytes);
+    via = await downloadWithYtDlp(rawUrl, cls.kind, destPrefix, maxBytes, onProgress);
   } catch (e) {
     // Sobras de download parcial (.part, .info.json) não ficam no disco.
-    const leftovers = fs.readdirSync(dir).filter(f => f.startsWith(id + '.'));
-    await Promise.all(leftovers.map(f => fs.promises.unlink(path.join(dir, f)).catch(() => {})));
+    await removeLeftovers(destPrefix);
     throw e;
   }
   // yt-dlp grava <prefix>.<ext> + <prefix>.info.json — localiza o media real.
@@ -224,33 +312,46 @@ async function downloadFromUrl(rawUrl, dir, maxBytes) {
   } catch (_) { /* sem título: usa o nome do arquivo */ }
   await Promise.all(files.filter(f => f.endsWith('.info.json')).map(f => fs.promises.unlink(path.join(dir, f)).catch(() => {})));
   const filePath = path.join(dir, media);
-  return { filePath, fileName: title, size: fs.statSync(filePath).size };
+  return { filePath, fileName: title, size: fs.statSync(filePath).size, via };
 }
 
-// Teste do admin: só resolve o vídeo (--simulate), sem baixar mídia.
+// Teste do admin: só resolve o vídeo (--simulate), sem baixar mídia, seguindo
+// a mesma ordem de tentativas do download real.
 async function checkYoutubeAccess(url, tmpDir) {
   const prefix = path.join(tmpDir, `yt-check-${Date.now()}`);
+  const proxy = await resolveProxy();
   const cookiesFile = await prepareCookies(prefix);
+  const attempts = planAttempts('youtube', proxy, cookiesFile);
+  let last = null;
   try {
-    return await new Promise((resolve) => {
-      const args = ['--simulate', '--no-playlist', '--no-warnings', '--js-runtimes', 'node', '-f', 'bestaudio/best', '--print', 'title'];
-      if (cookiesFile) args.push('--cookies', cookiesFile);
-      if (process.env.YTDLP_PROXY) args.push('--proxy', process.env.YTDLP_PROXY);
-      args.push(url);
-      const child = spawn(process.env.YTDLP_BIN || 'yt-dlp', args, { timeout: 120000 });
-      let out = ''; let err = '';
-      child.stdout.on('data', d => { out += d; });
-      child.stderr.on('data', d => { err = (err + d).slice(-600); });
-      child.on('error', e => resolve({ ok: false, cookies: !!cookiesFile, error: e.message }));
-      child.on('close', code => resolve(code === 0
-        ? { ok: true, cookies: !!cookiesFile, title: out.trim().split('\n').pop() }
-        : { ok: false, cookies: !!cookiesFile, bot_check: BOT_CHECK.test(err), error: err.split('\n').filter(Boolean).pop() || `yt-dlp saiu com código ${code}` }));
-    });
+    for (const attempt of attempts) {
+      const started = Date.now();
+      last = await new Promise((resolve) => {
+        const args = ['--simulate', '--no-playlist', '--no-warnings', '--js-runtimes', 'node', '-f', AUDIO_FORMAT, '--print', 'title'];
+        if (attempt.cookiesFile) args.push('--cookies', attempt.cookiesFile);
+        if (attempt.proxy) args.push('--proxy', attempt.proxy);
+        args.push(url);
+        const child = spawn(process.env.YTDLP_BIN || 'yt-dlp', args, { timeout: 120000 });
+        let out = ''; let err = '';
+        child.stdout.on('data', d => { out += d; });
+        child.stderr.on('data', d => { err = (err + d).slice(-600); });
+        child.on('error', e => resolve({ ok: false, via: attempt.via, error: redact(e.message) }));
+        child.on('close', code => resolve(code === 0
+          ? { ok: true, via: attempt.via, title: out.trim().split('\n').pop(), ms: Date.now() - started }
+          : { ok: false, via: attempt.via, bot_check: BOT_CHECK.test(err), error: redact(err.split('\n').filter(Boolean).pop() || `yt-dlp saiu com código ${code}`) }));
+      });
+      if (last.ok) break;
+    }
   } finally {
     if (cookiesFile) await fs.promises.unlink(cookiesFile).catch(() => {});
   }
+  return { ...last, proxy: !!proxy, cookies: !!cookiesFile };
 }
 
-// cookieProvider: () => Promise<string|null>, definido pelo server.js (lê o
-// valor cifrado das configurações do admin).
-module.exports = { classifyUrl, downloadFromUrl, checkYoutubeAccess, DIRECT_MEDIA_EXT, cookieProvider: null, BOT_CHECK };
+// cookieProvider / proxyProvider: () => Promise<string|null>, definidos pelo
+// server.js (leem os valores cifrados das configurações do admin).
+module.exports = {
+  classifyUrl, downloadFromUrl, checkYoutubeAccess, DIRECT_MEDIA_EXT, BOT_CHECK,
+  buildProxyUrl, redact, planAttempts, AUDIO_FORMAT,
+  cookieProvider: null, proxyProvider: null
+};

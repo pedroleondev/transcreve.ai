@@ -92,7 +92,8 @@ Todas as rotas em `server.js`, prefixo `/api`.
 | GET | `/api/transcriptions/:id/status` | token | ✅ dono — inclui `queue_position` (T-06) |
 | POST | `/api/transcriptions/:id/retry` | token | ✅ dono |
 | POST | `/api/transcribe` | token | T-07: `checkDailyQuota` (429 ao exceder `daily_limit` nas últimas 24 h); multer montado por request com `fileSize` de `system_settings.max_file_size_mb`; valida duração com `ffprobe` contra `max_duration_hours` |
-| POST | `/api/transcribe/url` | token | T-11: transcreve por link — YouTube/Vimeo via yt-dlp (container) ou URL direta; mesmos limites T-07; falha de download vira linha `failed` com `error_message`; validação de URL = 400 sem linha |
+| POST | `/api/transcribe/url` | token | T-11/T-40: transcreve por link — YouTube/Vimeo via yt-dlp (só áudio, proxy residencial → cookies) ou URL direta; responde 202 na hora com `stage: downloading` e importa em segundo plano (progresso real); falha de download vira `failed` com `error_message`; validação de URL = 400 sem linha |
+| GET/PUT/DELETE | `/api/admin/youtube-proxy` | admin | T-40: proxy residencial do YouTube (senha do Apify Proxy ou URL), cifrado em `youtube_proxy_enc`; GET devolve só host/provedor |
 | GET | `/api/export/:id/:format` | token | ✅ dono |
 | GET | `/api/transcriptions/:id/audio` | token (aceita `?token=` para `<audio>`) | ✅ dono — T-13: áudio original com `Content-Disposition` do nome original; suporta `Range` (206 p/ seek) |
 | POST | `/api/export/bulk` | token | T-13: `{ids, format}` → um `.zip` em stream (`archiver`); item alheio/inexistente vai para `_erros.txt` sem abortar o lote; máx. 100 itens |

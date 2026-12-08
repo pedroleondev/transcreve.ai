@@ -961,8 +961,15 @@
 
             <!-- YouTube: cookies de conta logada (o YouTube bloqueia o IP do servidor) -->
             <div class="mt-6 bg-red-50/60 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-2xl p-4 space-y-3">
-              <span class="font-bold text-red-900 dark:text-red-300 text-xs flex items-center gap-1"><i data-lucide="video" class="w-3.5 h-3.5"></i> YouTube — cookies para baixar vídeos</span>
-              <p class="text-[10px] text-brand-muted dark:text-brand-muted">O YouTube bloqueia downloads vindos de servidores ("confirme que você não é um robô"). Para liberar: no seu navegador, entre no YouTube (de preferência com uma conta secundária), exporte os cookies no formato <b>cookies.txt (Netscape)</b> com uma extensão como "Get cookies.txt LOCALLY" e cole abaixo. Ficam cifrados no banco. Os cookies expiram de tempos em tempos: se o teste falhar, exporte de novo.</p>
+              <span class="font-bold text-red-900 dark:text-red-300 text-xs flex items-center gap-1"><i data-lucide="video" class="w-3.5 h-3.5"></i> YouTube — download de vídeos</span>
+              <p class="text-[10px] text-brand-muted dark:text-brand-muted">O YouTube bloqueia downloads vindos de servidores ("confirme que você não é um robô"). O caminho principal é um <b>proxy residencial</b>: o servidor baixa só o áudio (~0,5 MB por minuto de vídeo) passando por IPs domésticos. Na Apify: Proxy → Connection → copie a <b>senha</b> e cole abaixo (ou cole uma URL completa <code>http://usuario:senha@host:porta</code> de outro provedor). Fica cifrado no banco.</p>
+              <div id="yt-proxy-status" class="text-[11px] font-semibold text-brand-ink dark:text-brand-ink">Carregando…</div>
+              <div class="flex flex-wrap gap-2">
+                <input type="password" id="yt-proxy-input" autocomplete="off" placeholder="senha do Apify Proxy ou http://usuario:senha@host:porta" class="flex-1 min-w-[220px] bg-brand-surface dark:bg-brand-surface border border-brand-line dark:border-brand-line text-brand-ink dark:text-brand-ink rounded-xl px-3 py-1.5 text-[11px] font-mono">
+                <button onclick="saveYoutubeProxy()" class="bg-red-600 hover:bg-red-700 text-white font-bold text-xs px-4 py-1.5 rounded-xl transition">Salvar proxy</button>
+                <button onclick="removeYoutubeProxy()" class="text-brand-muted hover:text-red-600 font-bold text-xs px-3 py-1.5 rounded-xl transition">Remover</button>
+              </div>
+              <p class="text-[10px] text-brand-muted dark:text-brand-muted pt-2 border-t border-red-200 dark:border-red-900"><b>Plano B (opcional): cookies.</b> Só se o proxy falhar. No navegador, entre no YouTube com uma conta secundária, exporte os cookies no formato <b>cookies.txt (Netscape)</b> (extensão "Get cookies.txt LOCALLY") e cole abaixo. Eles expiram de tempos em tempos.</p>
               <div id="yt-cookies-status" class="text-[11px] font-semibold text-brand-ink dark:text-brand-ink">Carregando…</div>
               <textarea id="yt-cookies-input" rows="4" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	...	...	..." class="w-full bg-brand-surface dark:bg-brand-surface border border-brand-line dark:border-brand-line text-brand-ink dark:text-brand-ink rounded-xl px-3 py-2 text-[11px] font-mono"></textarea>
               <div class="flex flex-wrap gap-2">
@@ -1779,6 +1786,6 @@
   </div>
 
   <script src="/languages.js"></script>
-  <script src="app.js?v=3.18.0"></script>
+  <script src="app.js?v=3.19.0"></script>
 </body>
 </html>

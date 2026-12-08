@@ -970,59 +970,72 @@ app.post('/api/transcribe/url', authenticateToken, checkDailyQuota, async (req, 
     return res.status(429).json({ success: false, error: `Limite diário atingido: ${quota.used} de ${quota.limit} transcrições nas últimas 24 h.` });
   }
 
-  const { maxFileSizeMb, maxDurationHours } = await getLimitSettings();
-  const displayName = rawUrl; // fallback; troca pelo título/nome real quando baixa
+  // Erro de VALIDAÇÃO da URL (domínio não suportado, URL inválida, host
+  // bloqueado) é 400 direto, sem criar linha — nada foi tentado.
+  const cls = urlfetch.classifyUrl(rawUrl);
+  if (cls.error) return res.status(400).json({ success: false, error: cls.error, errors: [{ file_name: rawUrl, error: cls.error }] });
+
+  // T-40: a importação roda em segundo plano (vídeo longo pelo proxy leva
+  // minutos). A linha nasce em 'processing'/'downloading' com o percentual do
+  // download; ao terminar vira 'pending' e entra na fila normal.
   const transcriptionId = uuidv4();
-
-  let downloaded;
-  try {
-    downloaded = await downloadFromUrl(rawUrl, uploadsDir, maxFileSizeMb * 1024 * 1024);
-  } catch (e) {
-    // Erro de VALIDAÇÃO da URL (domínio não suportado, URL inválida, host
-    // bloqueado) é 400 direto, sem criar linha — nada foi tentado.
-    if (e.statusHint === 400) {
-      return res.status(400).json({ success: false, error: e.message, errors: [{ file_name: rawUrl, error: e.message }] });
-    }
-    // Aceite T-11: falha de download/link privado -> linha 'failed' com causa.
-    await runAsync(
-      `INSERT INTO transcriptions (id, user_id, project_id, file_name, file_path, file_size, duration_seconds, language, mode, status, raw_text, speaker_diarization, progress, ai_summary, error_message)
-       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, 'failed', '', ?, 0, ?, ?)`,
-      [transcriptionId, req.user.id || 'admin-local', project_id || null, displayName, '', language, effectiveModel, speaker_diarization === true || speaker_diarization === 'true', ai_focus || null, e.message]
-    );
-    await logAction(req.user.id, 'URL_DOWNLOAD_FAILED', { url: rawUrl, error: e.message }, req.ip);
-    return res.status(202).json({
-      success: true, count: 1,
-      data: [{ id: transcriptionId, file_name: displayName, status: 'failed', progress: 0, duration_seconds: 0, error_message: e.message }],
-      errors: [{ file_name: displayName, error: e.message }]
-    });
-  }
-
-  // Mesma validação de mídia do upload: ffprobe antes de enfileirar.
-  let probe;
-  try {
-    probe = await probeMedia(downloaded.filePath);
-  } catch (_) {
-    await fs.promises.unlink(downloaded.filePath).catch(() => {});
-    return res.status(400).json({ success: false, error: 'O conteúdo do link não foi reconhecido como áudio/vídeo (ffprobe falhou).', errors: [{ file_name: rawUrl }] });
-  }
-  if (!probe.hasAudio) {
-    await fs.promises.unlink(downloaded.filePath).catch(() => {});
-    return res.status(400).json({ success: false, error: 'O conteúdo do link não contém trilha de áudio.', errors: [{ file_name: rawUrl }] });
-  }
-  if (probe.duration > maxDurationHours * 3600) {
-    await fs.promises.unlink(downloaded.filePath).catch(() => {});
-    return res.status(400).json({ success: false, error: `Duração de ${(probe.duration / 3600).toFixed(1)} h excede o limite de ${maxDurationHours} h.`, errors: [{ file_name: rawUrl }] });
-  }
-
-  const relativePath = '/uploads/' + path.basename(downloaded.filePath);
   await runAsync(
-    `INSERT INTO transcriptions (id, user_id, project_id, file_name, file_path, file_size, duration_seconds, language, mode, status, raw_text, speaker_diarization, progress, ai_summary)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, 0, ?)`,
-    [transcriptionId, req.user.id || 'admin-local', project_id || null, downloaded.fileName, relativePath, downloaded.size, probe.duration, language, effectiveModel, speaker_diarization === true || speaker_diarization === 'true', ai_focus || null]
+    `INSERT INTO transcriptions (id, user_id, project_id, file_name, file_path, file_size, duration_seconds, language, mode, status, stage, raw_text, speaker_diarization, progress, ai_summary)
+     VALUES (?, ?, ?, ?, '', 0, 0, ?, ?, 'processing', 'downloading', '', ?, 0, ?)`,
+    [transcriptionId, req.user.id || 'admin-local', project_id || null, rawUrl, language, effectiveModel, speaker_diarization === true || speaker_diarization === 'true', ai_focus || null]
   );
-  await logAction(req.user.id, 'URL_QUEUED', { url: rawUrl, file: downloaded.fileName }, req.ip);
-  res.status(202).json({ success: true, count: 1, data: [{ id: transcriptionId, file_name: downloaded.fileName, status: 'pending', progress: 0, duration_seconds: probe.duration }], errors: [] });
+  await logAction(req.user.id, 'URL_IMPORT_STARTED', { url: rawUrl }, req.ip);
+  importLinkInBackground(transcriptionId, rawUrl, req.user.id, req.ip);
+  res.status(202).json({ success: true, count: 1, data: [{ id: transcriptionId, file_name: rawUrl, status: 'processing', stage: 'downloading', progress: 0, duration_seconds: 0 }], errors: [] });
 });
+
+// T-40: baixa o link, valida com ffprobe e entrega à fila. Falha vira linha
+// 'failed' com a causa (regra do projeto: nunca texto inventado).
+const linkImportsRunning = new Set();
+function importLinkInBackground(transcriptionId, rawUrl, userId, ip) {
+  if (linkImportsRunning.has(transcriptionId)) return;
+  linkImportsRunning.add(transcriptionId);
+  (async () => {
+    const { maxFileSizeMb, maxDurationHours } = await getLimitSettings();
+    let lastWrite = 0;
+    const onProgress = (pct) => {
+      const now = Date.now();
+      if (now - lastWrite < 1500) return; // no máximo ~1 escrita a cada 1,5 s
+      lastWrite = now;
+      runAsync(`UPDATE transcriptions SET progress = ? WHERE id = ? AND status = 'processing' AND stage = 'downloading'`, [pct, transcriptionId]).catch(() => {});
+    };
+    const fail = async (msg) => {
+      await runAsync(`UPDATE transcriptions SET status = 'failed', stage = NULL, progress = 0, error_message = ? WHERE id = ?`, [msg, transcriptionId]);
+      await logAction(userId, 'URL_DOWNLOAD_FAILED', { url: rawUrl, error: msg }, ip);
+    };
+    let downloaded;
+    const started = Date.now();
+    try {
+      downloaded = await downloadFromUrl(rawUrl, uploadsDir, maxFileSizeMb * 1024 * 1024, onProgress);
+    } catch (e) {
+      return fail(e.message);
+    }
+    let probe = null;
+    try { probe = await probeMedia(downloaded.filePath); } catch (_) { probe = null; }
+    if (!probe || !probe.hasAudio || probe.duration > maxDurationHours * 3600) {
+      await fs.promises.unlink(downloaded.filePath).catch(() => {});
+      return fail(!probe ? 'O conteúdo do link não foi reconhecido como áudio/vídeo (ffprobe falhou).'
+        : !probe.hasAudio ? 'O conteúdo do link não contém trilha de áudio.'
+        : `Duração de ${(probe.duration / 3600).toFixed(1)} h excede o limite de ${maxDurationHours} h.`);
+    }
+    await runAsync(
+      `UPDATE transcriptions SET file_name = ?, file_path = ?, file_size = ?, duration_seconds = ?, status = 'pending', stage = NULL, progress = 0, error_message = NULL, worker_attempts = 0, worker_started_at = NULL WHERE id = ?`,
+      [downloaded.fileName, '/uploads/' + path.basename(downloaded.filePath), downloaded.size, probe.duration, transcriptionId]
+    );
+    // A fila (poll de 5 s) pega a linha 'pending' sozinha.
+    await logAction(userId, 'URL_QUEUED', { url: rawUrl, file: downloaded.fileName, via: downloaded.via, bytes: downloaded.size, seconds: Math.round((Date.now() - started) / 1000) }, ip);
+  })()
+    .catch(async (e) => {
+      console.error('[LinkImport]', transcriptionId, e.message);
+      await runAsync(`UPDATE transcriptions SET status = 'failed', stage = NULL, error_message = ? WHERE id = ?`, ['Falha interna ao importar o link: ' + e.message, transcriptionId]).catch(() => {});
+    })
+    .finally(() => linkImportsRunning.delete(transcriptionId));
+}
 
 // Reprocessa so os blocos que falharam (job em completed_with_errors ou failed)
 app.post('/api/transcriptions/:id/retry', authenticateToken, requireUsageAccess, async (req, res) => {
@@ -1033,28 +1046,11 @@ app.post('/api/transcriptions/:id/retry', authenticateToken, requireUsageAccess,
     // Link cujo download falhou: não há arquivo — tentar de novo é baixar de novo.
     const fileRow = await getAsync('SELECT file_name, file_path FROM transcriptions WHERE id = ?', [row.id]);
     if (!fileRow.file_path && /^https?:\/\//i.test(String(fileRow.file_name || ''))) {
-      row.file_name = fileRow.file_name;
-      const { maxFileSizeMb, maxDurationHours } = await getLimitSettings();
-      let downloaded;
-      try {
-        downloaded = await downloadFromUrl(row.file_name, uploadsDir, maxFileSizeMb * 1024 * 1024);
-      } catch (e) {
-        await runAsync(`UPDATE transcriptions SET error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [e.message, row.id]);
-        return res.status(e.statusHint === 400 ? 400 : 502).json({ error: e.message });
-      }
-      let probe;
-      try { probe = await probeMedia(downloaded.filePath); } catch (_) { probe = null; }
-      if (!probe || !probe.hasAudio || probe.duration > maxDurationHours * 3600) {
-        await fs.promises.unlink(downloaded.filePath).catch(() => {});
-        const msg = !probe ? 'O conteúdo do link não foi reconhecido como áudio/vídeo.' : !probe.hasAudio ? 'O conteúdo do link não contém trilha de áudio.' : `Duração excede o limite de ${maxDurationHours} h.`;
-        await runAsync(`UPDATE transcriptions SET error_message = ? WHERE id = ?`, [msg, row.id]);
-        return res.status(400).json({ error: msg });
-      }
-      await runAsync(
-        `UPDATE transcriptions SET file_name = ?, file_path = ?, file_size = ?, duration_seconds = ?, status = 'pending', error_message = NULL, progress = 0, worker_attempts = 0, worker_started_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-        [downloaded.fileName, '/uploads/' + path.basename(downloaded.filePath), downloaded.size, probe.duration, row.id]
-      );
-      return res.json({ success: true, redownloaded: true });
+      const cls = urlfetch.classifyUrl(fileRow.file_name);
+      if (cls.error) return res.status(400).json({ error: cls.error });
+      await runAsync(`UPDATE transcriptions SET status = 'processing', stage = 'downloading', progress = 0, error_message = NULL WHERE id = ?`, [row.id]);
+      importLinkInBackground(row.id, fileRow.file_name, req.user.id, req.ip);
+      return res.json({ success: true, redownloading: true });
     }
     const reset = await retryFailedChunks(row.id);
     if (reset === 0 && row.status === 'failed') {
@@ -2074,6 +2070,65 @@ app.delete('/api/admin/youtube-cookies', authenticateToken, requireAdmin, async 
     await runAsync(`DELETE FROM system_settings WHERE key = ?`, [YT_COOKIES_KEY]);
     await logAction(req.user.id, 'ADMIN_YOUTUBE_COOKIES_REMOVED', {}, req.ip);
     res.json({ success: true, configured: false });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// T-40: proxy residencial (caminho principal do YouTube). Aceita a senha do
+// Apify Proxy (monta o endereço do grupo RESIDENTIAL) ou uma URL completa de
+// outro provedor. Cifrado em system_settings.youtube_proxy_enc; a API nunca
+// devolve a senha, só o host.
+const YT_PROXY_KEY = 'youtube_proxy_enc';
+
+async function readYoutubeProxy() {
+  const row = await getAsync(`SELECT value FROM system_settings WHERE key = ?`, [YT_PROXY_KEY]);
+  if (!row || !row.value) return null;
+  try { return JSON.parse(secrets.decrypt(row.value)); } catch (_) { return { broken: true }; }
+}
+
+urlfetch.proxyProvider = async () => {
+  const data = await readYoutubeProxy();
+  return data && !data.broken ? data.proxy : null;
+};
+
+async function youtubeProxyStatus() {
+  const data = await readYoutubeProxy();
+  const envProxy = urlfetch.buildProxyUrl(process.env.YTDLP_PROXY);
+  if (data && data.broken) return { configured: false, error: 'Proxy salvo não pôde ser lido (APP_SECRET_KEY mudou?). Cole novamente.' };
+  if (data && data.proxy) {
+    const url = urlfetch.buildProxyUrl(data.proxy);
+    let host = '';
+    try { host = new URL(url).host; } catch (_) { host = '?'; }
+    return { configured: true, source: 'painel', provider: /proxy\.apify\.com/.test(host) ? 'apify' : 'outro', host, updated_at: data.updated_at || null };
+  }
+  if (envProxy) {
+    let host = '';
+    try { host = new URL(envProxy).host; } catch (_) { host = '?'; }
+    return { configured: true, source: 'env', provider: /proxy\.apify\.com/.test(host) ? 'apify' : 'outro', host };
+  }
+  return { configured: false };
+}
+
+app.get('/api/admin/youtube-proxy', authenticateToken, requireAdmin, async (req, res) => {
+  try { res.json(await youtubeProxyStatus()); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/admin/youtube-proxy', authenticateToken, requireAdmin, async (req, res) => {
+  const raw = String((req.body && req.body.proxy) || '').trim();
+  if (!raw || raw.length > 500 || !urlfetch.buildProxyUrl(raw)) {
+    return res.status(400).json({ error: 'Cole a senha do Apify Proxy (Apify → Proxy → Connection) ou uma URL completa no formato http://usuario:senha@host:porta.' });
+  }
+  try {
+    await upsertSetting(YT_PROXY_KEY, secrets.encrypt(JSON.stringify({ proxy: raw, updated_at: new Date().toISOString() })));
+    await logAction(req.user.id, 'ADMIN_YOUTUBE_PROXY_SET', {}, req.ip);
+    res.json({ success: true, ...(await youtubeProxyStatus()) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/admin/youtube-proxy', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    await runAsync(`DELETE FROM system_settings WHERE key = ?`, [YT_PROXY_KEY]);
+    await logAction(req.user.id, 'ADMIN_YOUTUBE_PROXY_REMOVED', {}, req.ip);
+    res.json({ success: true, ...(await youtubeProxyStatus()) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

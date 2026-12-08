@@ -157,7 +157,7 @@ Não era falta de memória: havia aproximadamente 5,5 GiB disponíveis naquele m
 | BILLING_STRICT | false para uso pessoal sem cobrança; true exige ASAAS_WEBHOOK_TOKEN |
 | ASAAS_API_KEY / ASAAS_WEBHOOK_TOKEN | Preencher ao ativar cobrança |
 | SMTP_* / MAIL_FROM | Configurar para cadastro público; sem SMTP ele permanece fechado |
-| YTDLP_PROXY | Opcional. Proxy para o YouTube se os cookies não bastarem |
+| YTDLP_PROXY | Opcional. Proxy residencial para o YouTube (URL completa ou só a senha do Apify Proxy). O admin também pode configurar pelo painel |
 | FALOU_IMAGE | Padrão `falou-ai:current` (a última versão implantada pelo agente) |
 
 A senha do Postgres só inicializa um volume novo: alterá-la na stack não troca
@@ -187,10 +187,14 @@ servidor: falou-deploy.timer (1 min) ─► git fetch ─► espera CI verde
   para isso, restaurar o backup pré-deploy.
 - Uma réplica e stop-first implicam ~20 s de indisponibilidade por deploy.
 
-**YouTube:** o YouTube bloqueia downloads vindos de IP de datacenter. O admin
-cola os cookies (formato Netscape, exportados de um navegador logado) em
-Admin → Configurações → "YouTube — cookies" e usa "Testar download". Ficam
-cifrados com APP_SECRET_KEY. Cookies expiram: se o teste falhar, exportar de novo.
+**YouTube:** o YouTube bloqueia downloads vindos de IP de datacenter. Caminho
+principal (T-40): **proxy residencial**. O admin cola a senha do Apify Proxy
+(Apify → Proxy → Connection) em Admin → Configurações → "YouTube — download de
+vídeos" e usa "Testar download". O servidor baixa só o áudio (~0,5 MB por minuto
+de vídeo), tenta o proxy duas vezes (cada conexão sai por um IP residencial novo)
+e só então os cookies, que viraram plano B opcional. Senha e cookies ficam
+cifrados com APP_SECRET_KEY e nunca saem pela API. A importação do link roda em
+segundo plano e mostra o percentual na lista.
 
 **Backup no host** (guardar também fora da KVM e proteger os segredos):
 

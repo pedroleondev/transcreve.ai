@@ -28,7 +28,7 @@ jobs:
       - name: Sintaxe de todo o JavaScript
         run: for f in server.js db.js config.js app.js services/*.js scripts/*.js; do node --check "$f"; done
       - name: Testes unitarios (sem banco, sem API externa)
-        run: node --test tests/glossary_unit.js tests/registration.js tests/export_download.js tests/secrets.js
+        run: node --test tests/glossary_unit.js tests/urlfetch_unit.js tests/registration.js tests/export_download.js tests/secrets.js
       - name: Shell do agente de deploy
         run: bash -n deploy/server/falou-deploy.sh && bash -n deploy/server/install.sh
 
@@ -40,4 +40,4 @@ jobs:
       - name: Build da imagem (sem publicar) + ferramentas presentes
         run: |
           docker build --build-arg GIT_SHA=${GITHUB_SHA::12} -t falou-ai:ci .
-          docker run --rm --entrypoint sh falou-ai:ci -c 'yt-dlp --version && ffmpeg -version | head -1 && node --test tests/glossary_unit.js'
+          docker run --rm --entrypoint sh falou-ai:ci -c 'yt-dlp --version && ffmpeg -version | head -1 && node --test tests/glossary_unit.js tests/urlfetch_unit.js'

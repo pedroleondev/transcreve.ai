@@ -50,7 +50,7 @@
 | T-37 | Edição de transcrição em qualquer modo + correção rápida de palavra (selecionar → corrigir) | 🔴 P0 | DONE |
 | T-38 | Dicionário pessoal de correções com aprendizado (determinístico + fuzzy via IA/JEV) + comunidade opt-in | 🔴 P0 | DOING |
 | T-39 | Programa de afiliados (link pessoal, desconto na indicação, comissão) — fase 2 da comunidade | 🟡 P2 | TODO |
-| T-40 | YouTube sem cookies: download só de áudio via proxy residencial (Apify Proxy) + progresso da importação | 🔴 P0 | TODO |
+| T-40 | YouTube sem cookies: download só de áudio via proxy residencial (Apify Proxy) + progresso da importação | 🔴 P0 | DOING |
 | T-41 | SRT com segmentação configurável (máx. palavras/segundos/caracteres, quebra por frase) | 🟡 P2 | TODO |
 
 **Ordeiro de execução (remodelado 28/09 — virada SaaS):** **T-08** (Postgres, fundação) → T-07 (cotas) → T-13 (export em massa) → T-28 (landing/cadastro) → T-27 (Asaas) → T-32 (deploy) → T-29 (UX/UI, pode correr em paralelo desde a Fase 1) → T-09 · T-11 · T-30 → T-26 → T-21 · T-22 · T-31 · T-33.
@@ -983,11 +983,15 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 
 **Por quê:** cookies não escalam para ~1.000 usuários. Benchmark do concorrente em [benchmark-turboscribe.md](benchmark-turboscribe.md): ele baixa o áudio no servidor (sem legenda do YouTube) e transcreve com Whisper.
 **Contexto:** `services/urlfetch.js` (`downloadWithYtDlp`, `YTDLP_PROXY`), `deploy/portainer-stack.yml`.
-- [ ] Formato só áudio (`bestaudio[abr<=70]/bestaudio`) para reduzir banda.
-- [ ] `YTDLP_PROXY` apontando para o Apify Proxy `RESIDENTIAL` (senha só no serviço Swarm, nunca no repo); conferir custo por GB.
-- [ ] Progresso real da importação na UI (percentual do yt-dlp).
-- [ ] Cookies viram fallback opcional do admin, não o caminho principal.
+- [x] Só áudio: `-f bestaudio[abr<=80]/worstaudio/bestaudio/best` (~0,5 MB/min).
+- [x] Proxy residencial configurável pelo painel (Admin → Configurações → "YouTube — download de vídeos"): aceita a senha do Apify Proxy (vira `http://groups-RESIDENTIAL:<senha>@proxy.apify.com:8000`) ou URL completa; cifrado em `youtube_proxy_enc`, filtrado das APIs de settings; `YTDLP_PROXY` segue valendo como alternativa por env.
+- [x] Ordem das tentativas: YouTube = proxy, proxy (IP novo a cada conexão) → cookies → direto só se não houver nenhum; outros sites = direto → proxy. Vídeo privado/removido/limite de tamanho não insiste. Senha do proxy nunca aparece em mensagem (`redact`).
+- [x] Importação em segundo plano: `/api/transcribe/url` responde 202 na hora (`processing`/`downloading`), a lista e o modal mostram "Baixando… N%" (progresso do yt-dlp via `--progress-template`), e o modal troca a URL pelo título. "Tentar de novo" baixa outra vez em segundo plano. Reinício do servidor no meio do download → `failed` com instrução (não volta para a fila sem arquivo). A API pública (`/api/v1`) mantém o contrato síncrono.
+- [x] Cookies viraram plano B opcional no mesmo cartão.
+- [ ] Dono: criar/confirmar o Apify Proxy residencial e colar a senha no painel; registrar aqui o custo real por hora de áudio.
 **Aceite:** link do vídeo de teste transcreve em produção sem cookies; custo por hora de áudio registrado aqui.
+
+**Evidência (08/12/2026):** `tests/urlfetch_unit.js` (yt-dlp falso: proxy → progresso 25/50/99 e título; proxy bloqueado 2x → cookies; senha nunca na mensagem; privado não insiste; sem sobras no disco) roda na CI e dentro da imagem. `tests/e2e_fixes.js` atualizado para o fluxo assíncrono e para o proxy (inválido = 400, senha não vaza em nenhuma API, teste com proxy falso responde `ok:false` sem a senha).
 
 ### T-41 — SRT com segmentação configurável
 

@@ -1434,7 +1434,7 @@ function renderTranscriptionsTable() {
         </div>`;
     } else if (item.status === 'processing') {
       const stageLabel = {
-        preprocessing: 'Normalizando', splitting: 'Fatiando', transcribing: 'Transcrevendo',
+        downloading: 'Baixando', preprocessing: 'Normalizando', splitting: 'Fatiando', transcribing: 'Transcrevendo',
         assembling: 'Montando', analyzing: 'Resumindo'
       }[item.stage] || 'Processando';
       return `
@@ -2861,7 +2861,7 @@ async function submitTranscription() {
 async function submitUrlTranscription(linkValue) {
   const btn = document.getElementById('btn-submit-transcribe');
   btn.disabled = true;
-  btn.innerText = 'BAIXANDO E ENVIANDO...';
+  btn.innerText = 'ENVIANDO...';
 
   const select = document.getElementById('openrouter-model-select');
   const payload = {
@@ -2926,6 +2926,7 @@ function formatEta(seconds) {
 // nao de faixas de porcentagem adivinhadas.
 function describeJobProgress(s) {
   switch (s.stage) {
+    case 'downloading': return `⬇️ Importando o áudio do link... ${s.progress || 0}%`;
     case 'preprocessing': return '🔍 Normalizando o áudio (16 kHz, volume)...';
     case 'splitting': return '✂️ Fatiando o áudio nos silêncios...';
     case 'transcribing': {
@@ -2984,6 +2985,8 @@ function showTranscriptionProgressPanel(jobId, fileName) {
       if (progressBar) progressBar.style.width = `${pct}%`;
       if (progressPct) progressPct.innerText = `${pct}%`;
       if (progressMsg) progressMsg.innerText = describeJobProgress(statusData);
+      // T-40: link importado troca a URL pelo título do vídeo.
+      if (jobNameEl && statusData.file_name && !/^https?:\/\//i.test(statusData.file_name)) jobNameEl.innerText = statusData.file_name;
 
       if (isFinalStatus(statusData.status)) {
         clearInterval(pollJob);
@@ -3808,6 +3811,7 @@ async function loadAdminSettingsForm() {
     document.getElementById('admin-setting-max-duration-hours').value = s.max_duration_hours || '10';
     loadGlossary();
     loadYoutubeCookieStatus();
+    loadYoutubeProxyStatus();
   } catch (e) {
     console.error('Erro ao carregar configurações admin:', e);
   }
@@ -4423,14 +4427,49 @@ async function saveYoutubeCookies() {
 }
 
 async function testYoutubeCookies() {
-  ytMsg('Testando no servidor…', true);
+  ytMsg('Testando no servidor (pode levar até 1 min)…', true);
   try {
     const res = await fetch('/api/admin/youtube-cookies/test', { method: 'POST', headers: authHeaders(true), body: JSON.stringify({}) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Falha no teste.');
-    if (data.ok) ytMsg(`Funcionando: o servidor acessou "${data.title}".`, true);
-    else ytMsg((data.bot_check ? (data.cookies ? 'YouTube ainda bloqueia (cookies expirados?). ' : 'YouTube bloqueou: configure os cookies. ') : '') + (data.error || ''), false);
+    const viaLabel = { proxy: 'pelo proxy residencial', cookies: 'com os cookies', direct: 'direto, sem proxy' }[data.via] || '';
+    if (data.ok) ytMsg(`Funcionando ${viaLabel}: o servidor acessou "${data.title}".`, true);
+    else ytMsg((data.bot_check
+      ? (data.proxy ? 'YouTube bloqueou mesmo pelo proxy (confira senha/saldo na Apify). ' : data.cookies ? 'YouTube ainda bloqueia (cookies expirados?). ' : 'YouTube bloqueou: configure o proxy residencial. ')
+      : '') + (data.error || ''), false);
   } catch (e) { ytMsg(e.message, false); }
+}
+
+// T-40: proxy residencial (Apify) — caminho principal do YouTube.
+async function loadYoutubeProxyStatus() {
+  const el = document.getElementById('yt-proxy-status');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/admin/youtube-proxy', { headers: authHeaders() });
+    const s = await res.json();
+    el.textContent = s.configured
+      ? `Proxy ativo: ${s.provider === 'apify' ? 'Apify (residencial)' : s.host}${s.source === 'env' ? ' — definido no servidor (YTDLP_PROXY)' : s.updated_at ? ', salvo em ' + new Date(s.updated_at).toLocaleString('pt-BR') : ''}.`
+      : (s.error || 'Sem proxy: o YouTube vai bloquear os downloads (a não ser que haja cookies).');
+  } catch (e) { el.textContent = e.message; }
+}
+
+async function saveYoutubeProxy() {
+  const input = document.getElementById('yt-proxy-input');
+  try {
+    const res = await fetch('/api/admin/youtube-proxy', { method: 'PUT', headers: authHeaders(true), body: JSON.stringify({ proxy: input.value }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Falha ao salvar.');
+    input.value = '';
+    ytMsg('Proxy salvo. Clique em "Testar download".', true);
+    loadYoutubeProxyStatus();
+  } catch (e) { ytMsg(e.message, false); }
+}
+
+async function removeYoutubeProxy() {
+  if (!confirm('Remover o proxy do YouTube? Links do YouTube voltarão a ser bloqueados (a não ser que haja cookies).')) return;
+  await fetch('/api/admin/youtube-proxy', { method: 'DELETE', headers: authHeaders() });
+  ytMsg('Proxy removido.', true);
+  loadYoutubeProxyStatus();
 }
 
 async function removeYoutubeCookies() {
