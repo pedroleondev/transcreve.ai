@@ -110,19 +110,54 @@ async function downloadDirect(url, destPath, maxBytes) {
   return { fileName: nameFromUrl, size: received };
 }
 
+// O YouTube bloqueia IPs de datacenter ("Sign in to confirm you're not a bot").
+// Saída: cookies de uma conta logada (formato Netscape, colados pelo admin no
+// painel e guardados cifrados) e/ou proxy (YTDLP_PROXY). O yt-dlp reescreve o
+// arquivo de cookies, então cada download usa uma cópia temporária.
+const BOT_CHECK = /confirm you.?re not a bot|sign in to confirm/i;
+
+function cookieProviderFn() { return module.exports.cookieProvider; }
+
+async function prepareCookies(destPrefix) {
+  const provider = cookieProviderFn();
+  let text = '';
+  try { text = provider ? String((await provider()) || '') : ''; } catch (_) { text = ''; }
+  if (!text.trim() && process.env.YTDLP_COOKIES_FILE && fs.existsSync(process.env.YTDLP_COOKIES_FILE)) {
+    text = fs.readFileSync(process.env.YTDLP_COOKIES_FILE, 'utf8');
+  }
+  if (!text.trim()) return null;
+  const file = destPrefix + '.cookies.txt';
+  await fs.promises.writeFile(file, text, { mode: 0o600 });
+  return file;
+}
+
 // Baixa YouTube/Vimeo com yt-dlp (áudio de melhor qualidade; --no-playlist =
 // uma URL = uma transcrição, conforme escopo da T-11).
-function downloadWithYtDlp(url, destPrefix, maxBytes) {
+async function downloadWithYtDlp(url, destPrefix, maxBytes) {
+  const cookiesFile = await prepareCookies(destPrefix);
+  try {
+    await runYtDlp(url, destPrefix, maxBytes, cookiesFile);
+  } finally {
+    if (cookiesFile) await fs.promises.unlink(cookiesFile).catch(() => {});
+  }
+}
+
+function runYtDlp(url, destPrefix, maxBytes, cookiesFile) {
   return new Promise((resolve, reject) => {
     const args = [
-      '--no-playlist', '--no-progress', '--no-warnings', '--no-check-certificate',
+      '--no-playlist', '--no-progress', '--no-warnings',
       '-f', 'bestaudio/best',
       '--max-filesize', String(maxBytes),
       '--write-info-json', '--no-clean-info-json',
-      '-o', destPrefix + '.%(ext)s',
-      url
+      // yt-dlp recente precisa de um runtime JS para os desafios do YouTube;
+      // o Node da imagem serve.
+      '--js-runtimes', 'node',
+      '-o', destPrefix + '.%(ext)s'
     ];
-    const child = spawn('yt-dlp', args, { timeout: 300000 });
+    if (cookiesFile) args.push('--cookies', cookiesFile);
+    if (process.env.YTDLP_PROXY) args.push('--proxy', process.env.YTDLP_PROXY);
+    args.push(url);
+    const child = spawn(process.env.YTDLP_BIN || 'yt-dlp', args, { timeout: 600000 });
     let stderrTail = '';
     child.stderr.on('data', (d) => { stderrTail = (stderrTail + d.toString()).slice(-800); });
     child.on('error', (err) => {
@@ -134,6 +169,12 @@ function downloadWithYtDlp(url, destPrefix, maxBytes) {
     });
     child.on('close', (code) => {
       if (code !== 0) {
+        if (BOT_CHECK.test(stderrTail)) {
+          reject(new Error(cookiesFile
+            ? 'O YouTube recusou o download mesmo com os cookies configurados (podem ter expirado). O administrador deve exportar cookies novos em Admin → YouTube. Enquanto isso, baixe o vídeo e envie o arquivo.'
+            : 'O YouTube bloqueou o download a partir do servidor (verificação anti-robô). O administrador precisa configurar os cookies do YouTube em Admin → YouTube. Enquanto isso, baixe o vídeo e envie o arquivo.'));
+          return;
+        }
         const cause = /private|sign in|login|removed|unavailable|not available|copyright|age/i.test(stderrTail)
           ? 'o vídeo é privado, foi removido ou exige login/idade.'
           : 'não foi possível baixar o conteúdo do link.';
@@ -164,10 +205,17 @@ async function downloadFromUrl(rawUrl, dir, maxBytes) {
   }
 
   const destPrefix = path.join(dir, id);
-  await downloadWithYtDlp(rawUrl, destPrefix, maxBytes);
+  try {
+    await downloadWithYtDlp(rawUrl, destPrefix, maxBytes);
+  } catch (e) {
+    // Sobras de download parcial (.part, .info.json) não ficam no disco.
+    const leftovers = fs.readdirSync(dir).filter(f => f.startsWith(id + '.'));
+    await Promise.all(leftovers.map(f => fs.promises.unlink(path.join(dir, f)).catch(() => {})));
+    throw e;
+  }
   // yt-dlp grava <prefix>.<ext> + <prefix>.info.json — localiza o media real.
   const files = fs.readdirSync(dir).filter(f => f.startsWith(path.basename(destPrefix) + '.'));
-  const media = files.find(f => !f.endsWith('.info.json'));
+  const media = files.find(f => !f.endsWith('.info.json') && !f.endsWith('.cookies.txt') && !f.endsWith('.part'));
   if (!media) throw new Error('O download não gerou um arquivo de mídia reconhecível.');
   let title = path.basename(media);
   try {
@@ -179,4 +227,30 @@ async function downloadFromUrl(rawUrl, dir, maxBytes) {
   return { filePath, fileName: title, size: fs.statSync(filePath).size };
 }
 
-module.exports = { classifyUrl, downloadFromUrl, DIRECT_MEDIA_EXT };
+// Teste do admin: só resolve o vídeo (--simulate), sem baixar mídia.
+async function checkYoutubeAccess(url, tmpDir) {
+  const prefix = path.join(tmpDir, `yt-check-${Date.now()}`);
+  const cookiesFile = await prepareCookies(prefix);
+  try {
+    return await new Promise((resolve) => {
+      const args = ['--simulate', '--no-playlist', '--no-warnings', '--js-runtimes', 'node', '-f', 'bestaudio/best', '--print', 'title'];
+      if (cookiesFile) args.push('--cookies', cookiesFile);
+      if (process.env.YTDLP_PROXY) args.push('--proxy', process.env.YTDLP_PROXY);
+      args.push(url);
+      const child = spawn(process.env.YTDLP_BIN || 'yt-dlp', args, { timeout: 120000 });
+      let out = ''; let err = '';
+      child.stdout.on('data', d => { out += d; });
+      child.stderr.on('data', d => { err = (err + d).slice(-600); });
+      child.on('error', e => resolve({ ok: false, cookies: !!cookiesFile, error: e.message }));
+      child.on('close', code => resolve(code === 0
+        ? { ok: true, cookies: !!cookiesFile, title: out.trim().split('\n').pop() }
+        : { ok: false, cookies: !!cookiesFile, bot_check: BOT_CHECK.test(err), error: err.split('\n').filter(Boolean).pop() || `yt-dlp saiu com código ${code}` }));
+    });
+  } finally {
+    if (cookiesFile) await fs.promises.unlink(cookiesFile).catch(() => {});
+  }
+}
+
+// cookieProvider: () => Promise<string|null>, definido pelo server.js (lê o
+// valor cifrado das configurações do admin).
+module.exports = { classifyUrl, downloadFromUrl, checkYoutubeAccess, DIRECT_MEDIA_EXT, cookieProvider: null, BOT_CHECK };

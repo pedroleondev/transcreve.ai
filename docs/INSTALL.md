@@ -137,13 +137,13 @@ Não era falta de memória: havia aproximadamente 5,5 GiB disponíveis naquele m
    ele também deve alcançar este servidor. Traefik já usa websecure e letsencryptresolver.
 2. No manager, criar volumes externos (não apagar/recriar volumes existentes):
    docker volume create falou_uploads e docker volume create falou_pgdata.
-3. Portainer → Registries: manter ghcr.io com usuário pedroleondev e PAT
-   read:packages. O GITHUB_TOKEN do Actions publica imagens; não substitui a
-   credencial permanente do Portainer para baixá-las.
-4. Na stack falou-ai, preencher as variáveis abaixo e substituir o editor
-   pelo arquivo versionado. Remover o serviço Watchtower apenas desta stack.
-   Watchtower não é o mecanismo de atualização dos serviços Swarm.
-5. Deploy e verificar falou_app e falou_db em 1/1, depois /api/health e /app.
+3. Instalar o agente de deploy (uma vez): clonar o repositório no manager e
+   rodar `bash deploy/server/install.sh`. Ele cria o timer systemd
+   `falou-deploy.timer`, que verifica a `main` a cada minuto.
+4. Na stack falou-ai, preencher as variáveis abaixo (só no primeiro deploy).
+   Depois disso o agente troca **somente a imagem** do serviço; as envs ficam
+   no swarm. Não clicar em "Update the stack" no Portainer com variáveis vazias.
+5. Verificar falou_app e falou_db em 1/1, depois /api/health e /app.
 
 | Variável da stack | Configuração |
 |---|---|
@@ -156,51 +156,41 @@ Não era falta de memória: havia aproximadamente 5,5 GiB disponíveis naquele m
 | WORKER_CONCURRENCY / CHUNK_CONCURRENCY | Padrões 1 / 2 para compartilhar a KVM com os outros apps |
 | BILLING_STRICT | false para uso pessoal sem cobrança; true exige ASAAS_WEBHOOK_TOKEN |
 | ASAAS_API_KEY / ASAAS_WEBHOOK_TOKEN | Preencher ao ativar cobrança |
-| SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_SECURE / MAIL_FROM | Configurar para cadastro público; sem SMTP ele permanece fechado |
-| FALOU_IMAGE | Actions preenche o digest; primeiro deploy usa latest |
+| SMTP_* / MAIL_FROM | Configurar para cadastro público; sem SMTP ele permanece fechado |
+| YTDLP_PROXY | Opcional. Proxy para o YouTube se os cookies não bastarem |
+| FALOU_IMAGE | Padrão `falou-ai:current` (a última versão implantada pelo agente) |
 
-As variáveis obrigatórias vazias agora impedem o deploy na validação do YAML.
 A senha do Postgres só inicializa um volume novo: alterá-la na stack não troca
-uma senha já gravada no banco. O banco usa rede privada backend, sem porta publicada.
-APP_SECRET_KEY nunca deve ser regenerada ao atualizar uma instalação existente.
+uma senha já gravada no banco. APP_SECRET_KEY nunca deve ser regenerada ao
+atualizar uma instalação existente (ela cifra chaves e cookies salvos).
 
-**Atualização automática após push na main:**
+**Deploy contínuo (push na main → produção, sem intervenção):**
 
-O workflow publica no GHCR e só depois atualiza o Portainer pela API. Não depende
-de notebook ligado, Watchtower ou webhook Business. A stack precisa ser criada
-pelo editor/upload, sem uma segunda automação GitOps concorrente.
+```
+git push main ─► GitHub Actions "ci" (sintaxe, testes, build da imagem)
+                      │ verde
+servidor: falou-deploy.timer (1 min) ─► git fetch ─► espera CI verde
+   ─► docker build falou-ai:<sha> ─► smoke test ─► pg_dump (backup)
+   ─► docker service update (rollback automático se a saúde falhar)
+   ─► confere https://falou-ai.pegazus.tech/api/health com version=<sha>
+```
 
-No GitHub → Settings → Environments → production, cadastrar:
+- Nenhuma credencial no GitHub: o repositório é público e o servidor só lê.
+- Commit com CI vermelha não é implantado. Build, smoke test ou saúde falhando
+  mantêm a versão anterior no ar, e o commit fica marcado em
+  `/opt/falou-deploy/state/failed_shas` (o próximo commit tenta de novo).
+- Backup automático antes de cada deploy em `/root/falou-ai/backups` (14 últimos).
+- Comandos no servidor: `falou-deploy --status` (versão no ar e log),
+  `falou-deploy --force` (reimplanta a main), log em `/var/log/falou-deploy.log`.
+- Rollback manual: `docker service update --image falou-ai:<sha-anterior> falou-ai_falou_app`
+  (as 5 imagens mais recentes ficam guardadas). Não desfaz migração de banco:
+  para isso, restaurar o backup pré-deploy.
+- Uma réplica e stop-first implicam ~20 s de indisponibilidade por deploy.
 
-| Tipo | Nome | Valor |
-|---|---|---|
-| Variable | PORTAINER_URL | https://portainer.pegazus.tech |
-| Variable | PORTAINER_STACK_ID | ID numérico da stack falou-ai na URL do Portainer |
-| Secret | PORTAINER_API_KEY | Token de acesso criado em My account → Access tokens no Portainer, com acesso à stack/ambiente |
-
-Em Settings → Secrets and variables → Actions → **Variables do repositório**,
-criar PORTAINER_DEPLOY_ENABLED=true apenas depois de corrigir o primeiro deploy.
-A chave da API fica em Secret, nunca em arquivo versionado ou log. Não enviar a
-chave SSH pessoal ao GitHub; este fluxo usa a API HTTPS do Portainer.
-
-O script scripts/deploy-portainer.js lê e preserva as envs atuais, atualiza o
-conteúdo da stack a partir do repositório e fixa FALOU_IMAGE no digest do build.
-Prune remove serviços retirados **somente desta stack** (o Watchtower antigo).
-O job espera o digest correto no serviço/tarefa, a conclusão do rolling update e
-HTTPS /api/health saudável. Rollback ou timeout fazem o Actions falhar.
-Build de tag publica imagem, mas só main implanta automaticamente.
-
-**Rotina local → produção:** desenvolver/testar no compose local, commitar em
-branch, integrar na main e enviar ao GitHub. Não versionar .env, banco ou uploads.
-O compose local continua independente. Uma publicação de código não transfere
-as transcrições locais; migrar o histórico exige backup/restauração do banco e
-uploads, preservando APP_SECRET_KEY. Não copiar SQLite por cima do Postgres.
-
-**Rollback:** no editor de envs do Portainer, definir FALOU_IMAGE para o digest
-anterior e atualizar a stack. O Swarm também faz rollback de imagem se a atualização
-falhar. Isso não desfaz migrações de banco; fazer backup antes de mudanças de schema.
-Uma réplica e stop-first implicam uma breve interrupção durante atualizações;
-publicar quando a fila estiver ociosa evita interromper transcrições.
+**YouTube:** o YouTube bloqueia downloads vindos de IP de datacenter. O admin
+cola os cookies (formato Netscape, exportados de um navegador logado) em
+Admin → Configurações → "YouTube — cookies" e usa "Testar download". Ficam
+cifrados com APP_SECRET_KEY. Cookies expiram: se o teste falhar, exportar de novo.
 
 **Backup no host** (guardar também fora da KVM e proteger os segredos):
 

@@ -1,9 +1,11 @@
-# Producao: Portainer/Swarm. Desenvolvimento: ../docker-compose.yml.
+# Producao: Swarm na KVM2. Desenvolvimento: ../docker-compose.yml.
+# Imagem: construida NO servidor pelo agente deploy/server/falou-deploy.sh a cada
+# commit na main (tag falou-ai:<sha> e falou-ai:current). Nao ha registry.
 # Criar volumes falou_uploads e falou_pgdata no manager antes do deploy.
 version: "3.8"
 services:
   falou_app:
-    image: ${FALOU_IMAGE:-ghcr.io/pedroleondev/falou-ai:latest}
+    image: ${FALOU_IMAGE:-falou-ai:current}
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -38,6 +40,8 @@ services:
       TRUST_PROXY_HOPS: "1"
       PUBLIC_REGISTRATION_ENABLED: ${PUBLIC_REGISTRATION_ENABLED:-false}
       ALLOW_PRIVATE_DOWNLOADS: "false"
+      # YouTube bloqueia IP de datacenter: cookies vao pelo painel Admin; proxy opcional.
+      YTDLP_PROXY: ${YTDLP_PROXY:-}
     volumes:
       - falou_uploads:/app/uploads
     networks:

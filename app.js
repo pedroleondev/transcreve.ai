@@ -295,7 +295,28 @@ function setupDragAndDrop() {
 }
 
 // Calcular Duração Real dos Áudios Selecionados
+// Arquivo e link são exclusivos: o último escolhido vale. Antes, um link
+// esquecido no campo tinha prioridade e o arquivo escolhido era ignorado.
+function clearUrlInputForFiles() {
+  const urlInput = document.getElementById('transcribe-url');
+  if (urlInput && urlInput.value && state.selectedFiles.length) {
+    urlInput.value = '';
+    uiToast('Link removido: será enviado o arquivo escolhido.');
+  }
+}
+
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'transcribe-url' && e.target.value.trim() && state.selectedFiles.length) {
+    state.selectedFiles = [];
+    const fileInput = document.getElementById('file-input');
+    if (fileInput) fileInput.value = '';
+    const preview = document.getElementById('selected-files-preview');
+    if (preview) preview.innerText = 'Arquivo removido: será usado o link.';
+  }
+});
+
 function calculateSelectedFilesDuration() {
+  clearUrlInputForFiles();
   const preview = document.getElementById('selected-files-preview');
   if (preview) {
     preview.innerText = `${state.selectedFiles.length} arquivo(s) selecionado(s): ` + state.selectedFiles.map(f => f.name).join(', ');
@@ -564,6 +585,8 @@ async function loadAccountData() {
 
   // T-30: chave de API pessoal (integração n8n/webhooks)
   loadAccountApiKey();
+  // T-38: dicionário pessoal
+  loadMyGlossary();
 }
 
 // T-30 (API pessoal): carrega/gera/regenera/revoga a chave fk_live_* do usuário.
@@ -2212,14 +2235,18 @@ function renderCurrentTranscript() {
   // Toggle desmarcado: texto contínuo — parágrafos unidos por locutor, sem
   // tempos nem chips. Quebra de linha a cada troca de locutor.
   if (!showMeta) {
+    // T-37: cada segmento continua editável (span com data-segment-id) — antes
+    // este modo não tinha nada editável e "Salvar" mandava zero segmentos.
     const groups = [];
     for (const seg of segments) {
       const last = groups[groups.length - 1];
-      if (seg.speaker && last && last.speaker === seg.speaker) last.texts.push(seg.text);
-      else groups.push({ speaker: seg.speaker || null, texts: [seg.text] });
+      if (seg.speaker && last && last.speaker === seg.speaker) last.segs.push(seg);
+      else groups.push({ speaker: seg.speaker || null, segs: [seg] });
     }
     container.innerHTML = groups.map(g =>
-      `<p class="mb-4 leading-relaxed text-brand-ink dark:text-brand-ink">${escapeHtml(g.texts.join(' ').trim())}</p>`
+      `<p class="mb-4 leading-relaxed text-brand-ink dark:text-brand-ink">${g.segs.map(s =>
+        `<span data-segment-id="${escapeHtml(s.id)}" contenteditable="plaintext-only" class="outline-none focus:bg-amber-100/60 dark:focus:bg-amber-900/30 rounded">${escapeHtml((s.text || '').trim())}</span>`
+      ).join(' ')}</p>`
     ).join('');
     return;
   }
@@ -3780,6 +3807,7 @@ async function loadAdminSettingsForm() {
     document.getElementById('admin-setting-max-file-size-mb').value = s.max_file_size_mb || '5120';
     document.getElementById('admin-setting-max-duration-hours').value = s.max_duration_hours || '10';
     loadGlossary();
+    loadYoutubeCookieStatus();
   } catch (e) {
     console.error('Erro ao carregar configurações admin:', e);
   }
@@ -4217,3 +4245,197 @@ function setTheme(theme) {
 }
 systemTheme.addEventListener('change', () => { if (currentTheme === 'system') applyTheme(); });
 document.addEventListener('DOMContentLoaded', applyTheme);
+
+// ---------------------------------------------------
+// T-37/T-38: CORREÇÃO RÁPIDA, DICIONÁRIO PESSOAL E COOKIES DO YOUTUBE
+// ---------------------------------------------------
+function authHeaders(json) {
+  const h = { 'Authorization': `Bearer ${state.token}` };
+  if (json) h['Content-Type'] = 'application/json';
+  return h;
+}
+
+function selectedTranscriptText() {
+  const sel = window.getSelection ? window.getSelection() : null;
+  const text = sel ? String(sel.toString() || '').trim() : '';
+  const container = document.getElementById('transcript-content');
+  if (!text || !container || !sel.anchorNode || !container.contains(sel.anchorNode)) return '';
+  return text.length <= 120 ? text : '';
+}
+
+// Botão flutuante ao selecionar texto na transcrição (qualquer modo de leitura).
+(function setupQuickFixBubble() {
+  let bubble = null;
+  document.addEventListener('mouseup', () => setTimeout(showBubble, 10));
+  document.addEventListener('keyup', (e) => { if (e.shiftKey) setTimeout(showBubble, 10); });
+  document.addEventListener('mousedown', (e) => { if (bubble && !bubble.contains(e.target)) bubble.remove(), bubble = null; });
+  function showBubble() {
+    const text = selectedTranscriptText();
+    if (bubble) { bubble.remove(); bubble = null; }
+    if (!text || !state.activeTranscription) return;
+    const range = window.getSelection().getRangeAt(0).getBoundingClientRect();
+    bubble = document.createElement('button');
+    bubble.type = 'button';
+    bubble.className = 'fixed z-[90] bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold px-3 py-1.5 rounded-full shadow-lg';
+    bubble.textContent = 'Corrigir "' + (text.length > 24 ? text.slice(0, 24) + '…' : text) + '"';
+    bubble.style.left = Math.max(8, Math.min(window.innerWidth - 220, range.left)) + 'px';
+    bubble.style.top = Math.max(8, range.top - 40) + 'px';
+    bubble.addEventListener('mousedown', (e) => e.preventDefault());
+    bubble.addEventListener('click', () => { bubble.remove(); bubble = null; openQuickFix(text); });
+    document.body.appendChild(bubble);
+  }
+})();
+
+function openQuickFix(prefill) {
+  if (!state.activeTranscription) return;
+  const find = (typeof prefill === 'string' && prefill) || selectedTranscriptText();
+  const old = document.getElementById('quick-fix-modal');
+  if (old) old.remove();
+  const modal = document.createElement('div');
+  modal.id = 'quick-fix-modal';
+  modal.className = 'fixed inset-0 z-[100] bg-black/50 flex items-center justify-center p-4';
+  modal.innerHTML = `
+    <div class="bg-brand-surface dark:bg-brand-surface border border-brand-line dark:border-brand-line rounded-2xl shadow-xl w-full max-w-md p-5 space-y-3">
+      <h3 class="text-sm font-bold text-brand-ink dark:text-brand-ink">Corrigir palavra em toda a transcrição</h3>
+      <label class="block text-[11px] font-semibold text-brand-muted dark:text-brand-muted">Como está escrito (errado)
+        <input id="qf-find" type="text" maxlength="120" class="mt-1 w-full bg-brand-canvas dark:bg-brand-canvas border border-brand-line dark:border-brand-line text-brand-ink dark:text-brand-ink rounded-xl px-3 py-2 text-xs">
+      </label>
+      <label class="block text-[11px] font-semibold text-brand-muted dark:text-brand-muted">Como deve ficar
+        <input id="qf-replace" type="text" maxlength="200" class="mt-1 w-full bg-brand-canvas dark:bg-brand-canvas border border-brand-line dark:border-brand-line text-brand-ink dark:text-brand-ink rounded-xl px-3 py-2 text-xs">
+      </label>
+      <label class="flex items-center gap-2 text-[11px] text-brand-ink dark:text-brand-ink">
+        <input id="qf-save" type="checkbox" checked> Salvar no meu dicionário (corrige sozinho nas próximas transcrições)
+      </label>
+      <p id="qf-msg" class="text-[11px] font-semibold text-red-600 hidden"></p>
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" id="qf-cancel" class="text-xs font-bold px-4 py-2 rounded-xl text-brand-muted">Cancelar</button>
+        <button type="button" id="qf-apply" class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2 rounded-xl">Corrigir</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  const findEl = modal.querySelector('#qf-find');
+  const replEl = modal.querySelector('#qf-replace');
+  findEl.value = find;
+  replEl.value = find;
+  (find ? replEl : findEl).focus();
+  if (find) replEl.select();
+  const close = () => modal.remove();
+  modal.querySelector('#qf-cancel').onclick = close;
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  modal.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); if (e.key === 'Enter') submit(); });
+  modal.querySelector('#qf-apply').onclick = submit;
+  async function submit() {
+    const msg = modal.querySelector('#qf-msg');
+    const body = { find: findEl.value.trim(), replace: replEl.value.trim(), save_to_dictionary: modal.querySelector('#qf-save').checked };
+    if (!body.find || !body.replace) { msg.textContent = 'Preencha os dois campos.'; msg.classList.remove('hidden'); return; }
+    try {
+      const res = await fetch(`/api/transcriptions/${state.activeTranscription.id}/replace`, { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha ao corrigir.');
+      state.activeTranscription.raw_text = data.raw_text;
+      if (data.segments) state.activeTranscription.segments = data.segments;
+      close();
+      renderCurrentTranscript();
+      uiToast(`${data.replaced} ocorrência(s) corrigida(s)` + (data.saved_to_dictionary ? ' · salvo no seu dicionário.' : '.'));
+    } catch (e) { msg.textContent = e.message; msg.classList.remove('hidden'); }
+  }
+}
+
+async function applyDictionaryToTranscript() {
+  if (!state.activeTranscription) return;
+  try {
+    const res = await fetch(`/api/transcriptions/${state.activeTranscription.id}/apply-dictionary`, { method: 'POST', headers: authHeaders(true) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Falha ao aplicar o dicionário.');
+    if (data.empty_dictionary) { uiToast('Seu dicionário está vazio. Adicione termos em Conta → Meu dicionário ou use "Corrigir palavra".'); return; }
+    if (data.segments) state.activeTranscription.segments = data.segments;
+    if (data.raw_text !== undefined) state.activeTranscription.raw_text = data.raw_text;
+    renderCurrentTranscript();
+    uiToast(data.replaced ? `${data.replaced} correção(ões) aplicada(s).` : 'Nenhum termo do dicionário encontrado nesta transcrição.');
+  } catch (e) { uiToast(e.message); }
+}
+
+async function loadMyGlossary() {
+  const list = document.getElementById('my-glossary-list');
+  if (!list) return;
+  try {
+    const res = await fetch('/api/glossary/mine', { headers: authHeaders() });
+    const rows = await res.json();
+    if (!res.ok) throw new Error(rows.error || 'Falha ao carregar.');
+    if (!rows.length) { list.innerHTML = '<p class="italic">Vazio. Adicione termos acima ou selecione uma palavra numa transcrição e clique em "Corrigir".</p>'; return; }
+    list.innerHTML = rows.map(r => `
+      <div class="flex items-center justify-between gap-2 bg-brand-canvas dark:bg-brand-canvas border border-brand-line dark:border-brand-line rounded-lg px-3 py-1.5">
+        <span class="text-brand-ink dark:text-brand-ink"><s class="text-brand-muted">${escapeHtml(r.wrong)}</s> → <b>${escapeHtml(r.correct)}</b></span>
+        <span class="flex items-center gap-2 shrink-0"><span class="text-[10px]" title="Vezes que corrigiu">${Number(r.hit_count || 0)}×</span>
+        <button onclick="removeMyGlossaryTerm('${escapeHtml(r.id)}')" class="text-brand-muted hover:text-red-500" title="Remover">✕</button></span>
+      </div>`).join('');
+  } catch (e) { list.textContent = e.message; }
+}
+
+async function addMyGlossaryTerm() {
+  const w = document.getElementById('my-glossary-wrong');
+  const c = document.getElementById('my-glossary-correct');
+  try {
+    const res = await fetch('/api/glossary/mine', { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ wrong: w.value, correct: c.value }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Falha ao adicionar.');
+    w.value = ''; c.value = '';
+    loadMyGlossary();
+  } catch (e) { uiToast(e.message); }
+}
+
+async function removeMyGlossaryTerm(id) {
+  try {
+    await fetch('/api/glossary/mine/' + encodeURIComponent(id), { method: 'DELETE', headers: authHeaders() });
+    loadMyGlossary();
+  } catch (e) { uiToast(e.message); }
+}
+
+function ytMsg(text, ok) {
+  const el = document.getElementById('yt-cookies-msg');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'text-[11px] font-semibold ' + (ok ? 'text-emerald-600 dark:text-emerald-300' : 'text-red-600 dark:text-red-300');
+}
+
+async function loadYoutubeCookieStatus() {
+  const el = document.getElementById('yt-cookies-status');
+  if (!el) return;
+  try {
+    const res = await fetch('/api/admin/youtube-cookies', { headers: authHeaders() });
+    const s = await res.json();
+    el.textContent = s.configured
+      ? `Cookies configurados (${s.cookie_lines || '?'} cookies, atualizados em ${s.updated_at ? new Date(s.updated_at).toLocaleString('pt-BR') : '—'}).`
+      : (s.error || 'Sem cookies: links do YouTube serão bloqueados pelo YouTube.');
+  } catch (e) { el.textContent = e.message; }
+}
+
+async function saveYoutubeCookies() {
+  const input = document.getElementById('yt-cookies-input');
+  try {
+    const res = await fetch('/api/admin/youtube-cookies', { method: 'PUT', headers: authHeaders(true), body: JSON.stringify({ cookies: input.value }) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Falha ao salvar.');
+    input.value = '';
+    ytMsg('Cookies salvos. Clique em "Testar download".', true);
+    loadYoutubeCookieStatus();
+  } catch (e) { ytMsg(e.message, false); }
+}
+
+async function testYoutubeCookies() {
+  ytMsg('Testando no servidor…', true);
+  try {
+    const res = await fetch('/api/admin/youtube-cookies/test', { method: 'POST', headers: authHeaders(true), body: JSON.stringify({}) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Falha no teste.');
+    if (data.ok) ytMsg(`Funcionando: o servidor acessou "${data.title}".`, true);
+    else ytMsg((data.bot_check ? (data.cookies ? 'YouTube ainda bloqueia (cookies expirados?). ' : 'YouTube bloqueou: configure os cookies. ') : '') + (data.error || ''), false);
+  } catch (e) { ytMsg(e.message, false); }
+}
+
+async function removeYoutubeCookies() {
+  if (!confirm('Remover os cookies do YouTube? Links do YouTube voltarão a ser bloqueados.')) return;
+  await fetch('/api/admin/youtube-cookies', { method: 'DELETE', headers: authHeaders() });
+  ytMsg('Cookies removidos.', true);
+  loadYoutubeCookieStatus();
+}

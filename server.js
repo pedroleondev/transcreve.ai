@@ -20,7 +20,9 @@ const { saveTranscriptSegments } = require('./services/transcript-editor');
 const { generateTXT, generateSRT, generateVTT, generateDOCX, generatePDF } = require('./services/exporter');
 const archiver = require('archiver');
 const { probeMedia } = require('./services/audio');
-const { downloadFromUrl } = require('./services/urlfetch');
+const urlfetch = require('./services/urlfetch');
+const { downloadFromUrl } = urlfetch;
+const glossaryLib = require('./services/glossary');
 const { startQueueWorker, getJobProgress, retryFailedChunks } = require('./services/pipeline');
 const billing = require('./services/billing');
 const registration = require('./services/registration');
@@ -201,7 +203,7 @@ app.get('/altcha.js', (req, res) => res.sendFile(path.join(__dirname, 'node_modu
 app.get('/api/health', async (req, res) => {
   try {
     await getAsync(`SELECT 1 AS ok`);
-    res.json({ ok: true, uptime_seconds: Math.round(process.uptime()) });
+    res.json({ ok: true, version: process.env.GIT_SHA || 'dev', uptime_seconds: Math.round(process.uptime()) });
   } catch (e) {
     res.status(503).json({ ok: false, error: e.message });
   }
@@ -1028,6 +1030,30 @@ app.post('/api/transcriptions/:id/retry', authenticateToken, requireUsageAccess,
     const row = await ownedTranscription(req.params.id, scopeOf(req));
     if (!row) return res.status(404).json({ error: 'Transcrição não encontrada.' });
     if (!['failed', 'completed_with_errors'].includes(row.status)) return res.status(409).json({error: 'O job nao esta disponivel para reprocessamento.'});
+    // Link cujo download falhou: não há arquivo — tentar de novo é baixar de novo.
+    if (!row.file_path && /^https?:\/\//i.test(String(row.file_name || ''))) {
+      const { maxFileSizeMb, maxDurationHours } = await getLimitSettings();
+      let downloaded;
+      try {
+        downloaded = await downloadFromUrl(row.file_name, uploadsDir, maxFileSizeMb * 1024 * 1024);
+      } catch (e) {
+        await runAsync(`UPDATE transcriptions SET error_message = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [e.message, row.id]);
+        return res.status(e.statusHint === 400 ? 400 : 502).json({ error: e.message });
+      }
+      let probe;
+      try { probe = await probeMedia(downloaded.filePath); } catch (_) { probe = null; }
+      if (!probe || !probe.hasAudio || probe.duration > maxDurationHours * 3600) {
+        await fs.promises.unlink(downloaded.filePath).catch(() => {});
+        const msg = !probe ? 'O conteúdo do link não foi reconhecido como áudio/vídeo.' : !probe.hasAudio ? 'O conteúdo do link não contém trilha de áudio.' : `Duração excede o limite de ${maxDurationHours} h.`;
+        await runAsync(`UPDATE transcriptions SET error_message = ? WHERE id = ?`, [msg, row.id]);
+        return res.status(400).json({ error: msg });
+      }
+      await runAsync(
+        `UPDATE transcriptions SET file_name = ?, file_path = ?, file_size = ?, duration_seconds = ?, status = 'pending', error_message = NULL, progress = 0, worker_attempts = 0, worker_started_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [downloaded.fileName, '/uploads/' + path.basename(downloaded.filePath), downloaded.size, probe.duration, row.id]
+      );
+      return res.json({ success: true, redownloaded: true });
+    }
     const reset = await retryFailedChunks(row.id);
     if (reset === 0 && row.status === 'failed') {
       // Falhou antes de fatiar (ex.: ffmpeg): recomeca do zero
@@ -1036,6 +1062,79 @@ app.post('/api/transcriptions/:id/retry', authenticateToken, requireUsageAccess,
     res.json({ success: true, chunks_reset: reset });
   } catch (e) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+// T-37: correção rápida — troca uma palavra/expressão em TODA a transcrição
+// (palavra inteira, sem diferenciar maiúsculas) e, se pedido, ensina o
+// dicionário pessoal (T-38) para corrigir sozinho nas próximas.
+app.post('/api/transcriptions/:id/replace', authenticateToken, async (req, res) => {
+  const find = String((req.body && req.body.find) || '').trim();
+  const replacement = String((req.body && req.body.replace) || '').trim();
+  const saveToDictionary = req.body && (req.body.save_to_dictionary === true || req.body.save_to_dictionary === 'true');
+  if (!find || !replacement) return res.status(400).json({ error: 'Informe o trecho errado e a correção.' });
+  if (find.length > 120 || replacement.length > 200) return res.status(400).json({ error: 'Trecho longo demais para correção rápida. Edite o texto diretamente.' });
+  try {
+    const owned = await ownedTranscription(req.params.id, scopeOf(req));
+    if (!owned) return res.status(404).json({ error: 'Transcrição não encontrada.' });
+    const entry = [{ wrong: find, correct: replacement }];
+    const segments = await allAsync(`SELECT id, text FROM segments WHERE transcription_id = ? ORDER BY start_time ASC`, [req.params.id]);
+    let replaced = 0;
+    let result;
+    if (segments.length) {
+      const edits = segments.map(s => {
+        const { text, hits } = glossaryLib.applyGlossary(s.text || '', entry);
+        for (const n of hits.values()) replaced += n;
+        return { id: s.id, text };
+      });
+      result = replaced ? await saveTranscriptSegments(req.params.id, edits) : null;
+    } else {
+      const row = await getAsync(`SELECT raw_text FROM transcriptions WHERE id = ?`, [req.params.id]);
+      const { text, hits } = glossaryLib.applyGlossary(row.raw_text || '', entry);
+      for (const n of hits.values()) replaced += n;
+      if (replaced) await runAsync(`UPDATE transcriptions SET raw_text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [text, req.params.id]);
+      result = { raw_text: text };
+    }
+    let dictionary = null;
+    if (saveToDictionary) dictionary = await glossaryLib.upsertUserTerm(req.user.id, find, replacement);
+    await logAction(req.user.id, 'TRANSCRIPT_QUICK_FIX', { id: req.params.id, find, replacement, replaced, dictionary: !!dictionary }, req.ip);
+    const fresh = await getAsync(`SELECT raw_text FROM transcriptions WHERE id = ?`, [req.params.id]);
+    const freshSegments = await allAsync(`SELECT * FROM segments WHERE transcription_id = ? ORDER BY start_time ASC`, [req.params.id]);
+    res.json({ success: true, replaced, saved_to_dictionary: !!dictionary, raw_text: (result && result.raw_text) || fresh.raw_text, segments: freshSegments });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+// T-38: aplica o dicionário (global + pessoal) a uma transcrição já pronta.
+app.post('/api/transcriptions/:id/apply-dictionary', authenticateToken, async (req, res) => {
+  try {
+    const owned = await ownedTranscription(req.params.id, scopeOf(req));
+    if (!owned) return res.status(404).json({ error: 'Transcrição não encontrada.' });
+    const entries = await glossaryLib.loadUserGlossary(req.user.id);
+    if (!entries.length) return res.json({ success: true, replaced: 0, empty_dictionary: true });
+    const segments = await allAsync(`SELECT id, text FROM segments WHERE transcription_id = ? ORDER BY start_time ASC`, [req.params.id]);
+    const total = new Map();
+    let replaced = 0;
+    if (segments.length) {
+      const edits = segments.map(s => {
+        const { text, hits } = glossaryLib.applyGlossary(s.text || '', entries);
+        for (const [k, n] of hits) { total.set(k, (total.get(k) || 0) + n); replaced += n; }
+        return { id: s.id, text };
+      });
+      if (replaced) await saveTranscriptSegments(req.params.id, edits);
+    } else {
+      const row = await getAsync(`SELECT raw_text FROM transcriptions WHERE id = ?`, [req.params.id]);
+      const { text, hits } = glossaryLib.applyGlossary(row.raw_text || '', entries);
+      for (const [k, n] of hits) { total.set(k, n); replaced += n; }
+      if (replaced) await runAsync(`UPDATE transcriptions SET raw_text = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [text, req.params.id]);
+    }
+    await glossaryLib.recordHits(entries, total);
+    const fresh = await getAsync(`SELECT raw_text FROM transcriptions WHERE id = ?`, [req.params.id]);
+    const freshSegments = await allAsync(`SELECT * FROM segments WHERE transcription_id = ? ORDER BY start_time ASC`, [req.params.id]);
+    res.json({ success: true, replaced, raw_text: fresh.raw_text, segments: freshSegments });
+  } catch (e) {
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 
@@ -1877,7 +1976,7 @@ app.get('/api/settings', async (req, res) => {
   try {
     const settings = await allAsync(`SELECT * FROM system_settings`);
     const settingsMap = {};
-    settings.forEach(s => settingsMap[s.key] = s.value);
+    settings.filter(s => !isSecretSetting(s.key)).forEach(s => settingsMap[s.key] = s.value);
     // Flags públicas sem segredos: o frontend decide se mostra "Em breve" ou
     // os botões reais de assinatura (T-27) e de verificação de e-mail (T-09).
     settingsMap.billing_enabled = billing.billingEnabled();
@@ -1888,11 +1987,23 @@ app.get('/api/settings', async (req, res) => {
   }
 });
 
+// Chaves *_enc guardam segredos cifrados (ex.: cookies do YouTube): nunca saem
+// pela API genérica de settings nem são sobrescritas por ela.
+const isSecretSetting = (key) => /_enc$/.test(String(key));
+
+async function upsertSetting(key, value) {
+  // T-08: INSERT OR REPLACE é SQLite-only; o equivalente Postgres é ON CONFLICT.
+  const upsertSql = isPostgres
+    ? `INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
+    : `INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)`;
+  await runAsync(upsertSql, [key, String(value)]);
+}
+
 app.get('/api/admin/settings', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const settings = await allAsync(`SELECT * FROM system_settings`);
     const settingsMap = {};
-    settings.forEach(s => settingsMap[s.key] = s.value);
+    settings.filter(s => !isSecretSetting(s.key)).forEach(s => settingsMap[s.key] = s.value);
     res.json(settingsMap);
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -1903,17 +2014,72 @@ app.put('/api/admin/settings', authenticateToken, requireAdmin, async (req, res)
   const { settings } = req.body;
   try {
     for (const [key, value] of Object.entries(settings || {})) {
-      // T-08: INSERT OR REPLACE é SQLite-only; o equivalente Postgres é ON CONFLICT.
-      const upsertSql = isPostgres
-        ? `INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
-        : `INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)`;
-      await runAsync(upsertSql, [key, String(value)]);
+      if (isSecretSetting(key)) continue;
+      await upsertSetting(key, value);
     }
     await logAction(req.user.id, 'ADMIN_SETTINGS_UPDATED', settings, req.ip);
     res.json({ success: true });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
+});
+
+// ----------------------------------------------------
+// YouTube: cookies de uma conta logada (o YouTube bloqueia IP de datacenter).
+// Guardados cifrados (APP_SECRET_KEY) em system_settings.youtube_cookies_enc.
+// ----------------------------------------------------
+const YT_COOKIES_KEY = 'youtube_cookies_enc';
+
+urlfetch.cookieProvider = async () => {
+  const row = await getAsync(`SELECT value FROM system_settings WHERE key = ?`, [YT_COOKIES_KEY]);
+  if (!row || !row.value) return null;
+  try { return JSON.parse(secrets.decrypt(row.value)).cookies || null; } catch (_) { return null; }
+};
+
+async function youtubeCookieStatus() {
+  const row = await getAsync(`SELECT value FROM system_settings WHERE key = ?`, [YT_COOKIES_KEY]);
+  if (!row || !row.value) return { configured: false };
+  try {
+    const data = JSON.parse(secrets.decrypt(row.value));
+    return { configured: true, updated_at: data.updated_at || null, cookie_lines: data.lines || null };
+  } catch (_) {
+    return { configured: false, error: 'Cookies salvos não puderam ser lidos (APP_SECRET_KEY mudou?). Cole novamente.' };
+  }
+}
+
+app.get('/api/admin/youtube-cookies', authenticateToken, requireAdmin, async (req, res) => {
+  try { res.json(await youtubeCookieStatus()); } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/admin/youtube-cookies', authenticateToken, requireAdmin, async (req, res) => {
+  const text = String((req.body && req.body.cookies) || '').replace(/\r\n/g, '\n').trim();
+  const lines = text.split('\n').filter(l => l.trim() && !l.startsWith('#') || /^#HttpOnly_/.test(l));
+  const ytLines = lines.filter(l => /^(#HttpOnly_)?[^\t]*(youtube|google)\.com\t/.test(l));
+  if (!text || !ytLines.length) {
+    return res.status(400).json({ error: 'Cole o conteúdo do arquivo cookies.txt (formato Netscape) exportado do navegador logado no YouTube. Não encontrei cookies de youtube.com.' });
+  }
+  if (text.length > 200000) return res.status(400).json({ error: 'Arquivo de cookies grande demais. Exporte só os cookies de youtube.com.' });
+  try {
+    const content = text.startsWith('# Netscape') ? text : '# Netscape HTTP Cookie File\n' + text;
+    await upsertSetting(YT_COOKIES_KEY, secrets.encrypt(JSON.stringify({ cookies: content + '\n', updated_at: new Date().toISOString(), lines: ytLines.length })));
+    await logAction(req.user.id, 'ADMIN_YOUTUBE_COOKIES_SET', { lines: ytLines.length }, req.ip);
+    res.json({ success: true, ...(await youtubeCookieStatus()) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/admin/youtube-cookies', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    await runAsync(`DELETE FROM system_settings WHERE key = ?`, [YT_COOKIES_KEY]);
+    await logAction(req.user.id, 'ADMIN_YOUTUBE_COOKIES_REMOVED', {}, req.ip);
+    res.json({ success: true, configured: false });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/admin/youtube-cookies/test', authenticateToken, requireAdmin, async (req, res) => {
+  const url = String((req.body && req.body.url) || 'https://www.youtube.com/watch?v=jNQXAC9IVRw').trim();
+  const cls = urlfetch.classifyUrl(url);
+  if (cls.error || cls.kind !== 'youtube') return res.status(400).json({ error: 'Informe um link do YouTube para testar.' });
+  try { res.json(await urlfetch.checkYoutubeAccess(url, uploadsDir)); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // Endpoint para obter progresso da transcrição

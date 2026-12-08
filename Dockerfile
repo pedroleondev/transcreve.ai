@@ -3,15 +3,24 @@ FROM node:20-alpine
 WORKDIR /app
 
 # T-11: ffmpeg extrai áudio de vídeo; yt-dlp baixa YouTube/Vimeo para transcrição por link.
-RUN apk add --no-cache ffmpeg yt-dlp
+# O yt-dlp do apk fica meses atrás e o YouTube muda toda semana: instalamos a
+# versão do PyPI a cada build (com yt-dlp-ejs, que resolve os desafios JS
+# usando o Node da própria imagem — ver --js-runtimes node em services/urlfetch.js).
+RUN apk add --no-cache ffmpeg python3 py3-pip \
+ && pip install --no-cache-dir --break-system-packages -U "yt-dlp[default]" \
+ && yt-dlp --version
 
 COPY package*.json ./
 
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 COPY . .
 
 RUN mkdir -p uploads
+
+# Versão exibida em /api/health (preenchida pelo deploy com o commit).
+ARG GIT_SHA=dev
+ENV GIT_SHA=${GIT_SHA}
 
 EXPOSE 3000
 

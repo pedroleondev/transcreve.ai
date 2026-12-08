@@ -6,6 +6,7 @@ const { createQueueWorker, positiveNumber, queuePositionSql } = require('./queue
 const { jobSleep } = require('./job-context');
 const { transcribeAudioFile, generateChatCompletion } = require('./openrouter');
 const { deliverWebhook } = require('./webhooks');
+const { applyGlossary, loadUserGlossary, recordHits } = require('./glossary');
 const { preprocessAudio, splitAudioSmart, filterHallucinations, measureMeanVolume, splitFixed } = require('./audio');
 
 const ROOT = path.join(__dirname, '..');
@@ -73,6 +74,11 @@ async function ensureChunks(task) {
     await runAsync(`DELETE FROM transcription_chunks WHERE transcription_id = ? AND status != 'done'`, [task.id]);
   }
 
+  // Linha sem arquivo (ex.: download de link que falhou) nunca chega ao ffmpeg:
+  // path.join(ROOT, '') apontava para a pasta /app e o erro era ilegível.
+  if (!task.file_path || !String(task.file_path).trim()) {
+    throw new Error('Esta transcrição não tem arquivo de mídia (o download do link falhou). Envie o link novamente ou faça upload do arquivo.');
+  }
   const filePath = path.join(ROOT, task.file_path);
   if (!fs.existsSync(filePath)) {
     throw new Error(`Arquivo original nao encontrado em disco: ${task.file_path}`);
@@ -366,41 +372,20 @@ async function processJob(task) {
   await transcribeChunks(task);
   const { segments, rawText: assembledRaw, modelUsed, failed } = await assemble(task);
 
-  // T-38: Correção determinística local pós-transcrição (custo zero de tokens)
-  // Carrega dicionário do usuário dono da transcrição e do admin global
+  // T-38: correção determinística pós-transcrição (custo zero de tokens) com o
+  // dicionário global do admin + o pessoal do dono da transcrição.
   let finalSegments = segments;
   try {
-    const userTerms = task.user_id ? await allAsync(`SELECT id, wrong, correct FROM user_glossary WHERE user_id = ? ORDER BY wrong ASC`, [task.user_id]) : [];
-    const globalTerms = await allAsync(`SELECT wrong, correct FROM glossary ORDER BY wrong ASC`);
-    const replaceMap = new Map();
-    for (const g of globalTerms) replaceMap.set(g.wrong.trim().toLowerCase(), g.correct.trim());
-    for (const u of userTerms) replaceMap.set(u.wrong.trim().toLowerCase(), u.correct.trim());
-
-    if (replaceMap.size > 0) {
-      // Ordena por comprimento decrescente para substituir frases/termos mais longos antes
-      const sortedEntries = Array.from(replaceMap.entries()).sort((a, b) => b[0].length - a[0].length);
-      const escapeRegExp = str => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
+    const entries = await loadUserGlossary(task.user_id);
+    if (entries.length) {
+      const totalHits = new Map();
       finalSegments = segments.map(seg => {
-        let text = seg.text || '';
-        let hit = false;
-        for (const [wrong, correct] of sortedEntries) {
-          const re = new RegExp(`\\b${escapeRegExp(wrong)}\\b`, 'gi');
-          if (re.test(text)) {
-            text = text.replace(re, correct);
-            hit = true;
-          }
-        }
+        const { text, hits } = applyGlossary(seg.text || '', entries);
+        for (const [k, n] of hits) totalHits.set(k, (totalHits.get(k) || 0) + n);
         return { ...seg, text };
       });
-
-      // Contabiliza hits nos termos do usuário
-      for (const u of userTerms) {
-        const re = new RegExp(`\\b${escapeRegExp(u.wrong.trim().toLowerCase())}\\b`, 'i');
-        if (finalSegments.some(s => re.test(s.text || ''))) {
-          await runAsync(`UPDATE user_glossary SET hit_count = hit_count + 1 WHERE id = ?`, [u.id]).catch(() => {});
-        }
-      }
+      await recordHits(entries, totalHits);
+      if (totalHits.size) console.log(`[Pipeline] ${task.id}: dicionario aplicou ${[...totalHits.values()].reduce((a, b) => a + b, 0)} correcao(oes).`);
     }
   } catch (errGlossary) {
     console.warn(`[Pipeline] ${task.id}: falha ao aplicar correções determinísticas:`, errGlossary.message);
