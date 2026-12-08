@@ -676,7 +676,7 @@ async function renderAccountSubscription() {
     const badge = document.getElementById('account-plan-badge');
     const quota = document.getElementById('account-quota');
     const subDetail = document.getElementById('account-subscription-detail');
-    const planLabels = { gratuito: 'Gratuito', bronze: 'Bronze', prata: 'Prata', ouro: 'Ouro' };
+    const planLabels = { aguardando_pagamento: 'Aguardando pagamento', gratuito: 'Gratuito', bronze: 'Bronze', prata: 'Prata', ouro: 'Ouro' };
     if (badge) {
       const label = planLabels[sub.plan] || sub.plan;
       badge.textContent = `${label}${sub.status === 'suspended' ? ' (suspenso)' : ''}`;
@@ -696,7 +696,7 @@ async function renderAccountSubscription() {
             ${s.renews_at ? ` · renovação em <b>${new Date(s.renews_at).toLocaleDateString('pt-BR')}</b>` : ''}</p>
           <button onclick="cancelSubscription()" class="mt-2 text-[11px] font-bold text-red-600 dark:text-red-400 hover:underline">Cancelar assinatura</button>`;
       } else {
-        subDetail.innerHTML = sub.plan === 'gratuito'
+        subDetail.innerHTML = ['gratuito', 'aguardando_pagamento'].includes(sub.plan)
           ? `<button onclick="openUpgradeModal()" class="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline">Ver planos pagos</button>`
           : '';
       }
@@ -897,7 +897,7 @@ async function subscribePlan(plan) {
 
 // T-27 (Asaas): cancela a assinatura ativa e volta ao plano gratuito.
 async function cancelSubscription() {
-  if (!confirm('Cancelar a assinatura? Você voltará ao plano gratuito no fim do processamento. Seu histórico e transcrições são mantidos.')) return;
+  if (!confirm('Cancelar a assinatura? Sem uma gratuidade concedida pelo administrador, o uso ficará bloqueado. Seu histórico e transcrições serão mantidos.')) return;
   try {
     const res = await fetch('/api/account/subscribe/cancel', {
       method: 'POST',
@@ -2692,7 +2692,10 @@ async function deleteTranscription(id) {
 function exportCurrentFile(format) {
   if (!state.activeTranscription) return;
   const showTimestamps = document.getElementById('toggle-timestamps')?.checked ?? false;
-  window.open(`/api/export/${state.activeTranscription.id}/${format}?timestamps=${showTimestamps}`, '_blank');
+  return downloadAuthenticatedBlob(
+    `/api/export/${state.activeTranscription.id}/${format}?timestamps=${showTimestamps}`,
+    `${(state.activeTranscription.file_name || 'transcricao').replace(/\.[^/.]+$/, '')}.${format}`
+  );
 }
 
 // ---------------------------------------------------
@@ -3147,6 +3150,16 @@ async function handleLoginSubmit(e) {
   }
 }
 
+async function resendVerification() {
+  const input = document.getElementById('login-email');
+  if (!input.reportValidity()) return;
+  try {
+    const response = await fetch('/api/auth/resend', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: input.value }) });
+    const data = await response.json();
+    uiToast(data.message || data.error || 'Não foi possível reenviar.');
+  } catch (_) { uiToast('Falha ao solicitar novo e-mail. Tente novamente.'); }
+}
+
 // ---------------------------------------------------
 // CHATGPT & TRADUÇÃO VIA OPENROUTER
 // ---------------------------------------------------
@@ -3290,7 +3303,7 @@ async function loadAdminUsage() {
     const unitInput = document.getElementById('admin-usage-unit-cost');
     if (unitInput && document.activeElement !== unitInput) unitInput.value = f.unit_cost ?? '0.04';
 
-    const planLabels = { gratuito: 'Gratuito', bronze: 'Bronze', prata: 'Prata', ouro: 'Ouro' };
+    const planLabels = { aguardando_pagamento: 'Aguardando pagamento', gratuito: 'Gratuito', bronze: 'Bronze', prata: 'Prata', ouro: 'Ouro' };
     const rows = (data.users || []).map(u => {
       const quota = u.quota_exempt
         ? '<span class="text-brand-muted dark:text-brand-muted">ilimitado</span>'
@@ -3353,6 +3366,7 @@ async function loadAdminUsers() {
         ? '<span class="text-brand-muted dark:text-brand-muted text-[10px]">Sua conta</span>'
         : [
             actionBtn(`changeUserRole('${u.id}', '${u.role === 'admin' ? 'user' : 'admin'}')`, u.role === 'admin' ? 'Tornar usuário' : 'Tornar admin', u.role === 'admin' ? 'slate' : 'purple'),
+            ...(u.role === 'admin' ? [] : [actionBtn(`setUserFreeGrant('${u.id}', ${!u.free_granted})`, u.free_granted ? 'Revogar gratuidade' : 'Conceder gratuidade', 'blue')]),
             actionBtn(`resetUserPassword('${u.id}', '${u.email.replace(/'/g, '')}')`, 'Resetar senha', 'amber'),
             actionBtn(`toggleUserStatus('${u.id}', '${u.status === 'active' ? 'suspended' : 'active'}')`, u.status === 'active' ? 'Suspender' : 'Ativar', 'blue')
           ].join('<span class="text-brand-line dark:text-brand-line mx-1">|</span>');
@@ -3376,6 +3390,14 @@ async function loadAdminUsers() {
   } catch (e) {
     console.error('Erro ao carregar usuários:', e);
   }
+}
+
+async function setUserFreeGrant(userId, granted) {
+  if (!confirm(granted ? 'Conceder uma das 10 gratuidades? Cota inicial: 3 transcrições por dia.' : 'Revogar a gratuidade desta conta?')) return;
+  try {
+    await adminUserAction('/api/admin/users/' + userId + '/free-grant', 'PUT', { granted });
+    loadAdminUsers();
+  } catch (e) { alert(e.message); }
 }
 
 async function adminUserAction(url, method, body) {

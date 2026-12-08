@@ -17,9 +17,10 @@
 // receber PAYMENT_CONFIRMED 2× não duplica efeito nem histórico.
 
 const { getAsync, allAsync, runAsync } = require('../db');
+const registration = require('./registration');
 
 const API_KEY = (process.env.ASAAS_API_KEY || '').trim();
-const API_URL = (process.env.ASAAS_API_URL || 'https://sandbox.asaas.com/api/v3').replace(/\/$/, '');
+const API_URL = (process.env.ASAAS_API_URL || 'https://api-sandbox.asaas.com/v3').replace(/\/$/, '');
 const WEBHOOK_TOKEN = (process.env.ASAAS_WEBHOOK_TOKEN || '').trim();
 
 const PLANS = ['bronze', 'prata', 'ouro'];
@@ -56,7 +57,7 @@ async function getPlanCatalog() {
 async function asaasApi(method, path, body) {
   const res = await fetch(`${API_URL}${path}`, {
     method,
-    headers: { 'Content-Type': 'application/json', access_token: API_KEY },
+    headers: { 'Content-Type': 'application/json', 'User-Agent': 'Falou.ai/1.0', access_token: API_KEY },
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await res.json().catch(() => ({}));
@@ -149,6 +150,11 @@ async function cancelSubscription(user) {
 }
 
 async function applyPlanToUser(userId, plan) {
+  if (registration.enabled() && plan === 'gratuito') {
+    const grant = await getAsync('SELECT user_id FROM free_account_grants WHERE user_id = ?', [userId]);
+    await runAsync('UPDATE users SET plan = ?, daily_limit = ? WHERE id = ?', [grant ? 'gratuito' : 'aguardando_pagamento', grant ? FREE_QUOTA : 0, userId]);
+    return;
+  }
   const catalog = await getPlanCatalog();
   const quota = plan === 'gratuito' ? FREE_QUOTA : (catalog[plan] ? catalog[plan].quota : FREE_QUOTA);
   await runAsync(`UPDATE users SET plan = ?, daily_limit = ? WHERE id = ?`, [plan, quota, userId]);
@@ -161,10 +167,11 @@ async function handleWebhook(payload) {
   const payment = payload.payment || {};
   const subscriptionId = payment.subscription;
 
-  if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_AUTHORIZED'].includes(event)) {
+  if (['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED'].includes(event)) {
     if (!subscriptionId) return { ignored: true, reason: 'pagamento avulso (sem assinatura)' };
     const sub = await getAsync(`SELECT * FROM subscriptions WHERE asaas_subscription_id = ?`, [subscriptionId]);
     if (!sub) return { ignored: true, reason: 'assinatura desconhecida' };
+    if (sub.status === 'cancelled') return { ignored: true, reason: 'assinatura cancelada' };
     if (sub.status !== 'active') {
       await runAsync(`UPDATE subscriptions SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [sub.id]);
       await applyPlanToUser(sub.user_id, sub.plan);

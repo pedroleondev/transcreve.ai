@@ -37,6 +37,13 @@ Acesse `http://localhost:3000`. Login inicial: `admin@turboscribe.local` / `admi
 
 Sem Docker, ou quer domínio próprio com Traefik? Guia completo, com as duas rotas passo a passo, backup e troubleshooting: **[docs/INSTALL.md](docs/INSTALL.md)**.
 
+## Produção na KVM2 / Portainer
+
+Use [deploy/portainer-stack.yml](deploy/portainer-stack.yml) para `falou-ai.pegazus.tech`.
+O compose da raiz continua sendo local. O GitHub Actions publica a imagem no GHCR
+e pode atualizar a stack automaticamente pela API do Portainer após push na main.
+Configure as variáveis e o token conforme [docs/INSTALL.md](docs/INSTALL.md).
+
 ## Documentação
 
 | Documento | Responde |

@@ -30,3 +30,8 @@ backups/
 
 # Perfis temporarios do Edge usados pelos scripts de screenshot (tests/screenshot_t34.js)
 .edge-*/
+
+# Artefatos locais de ferramentas/automação (não versionar)
+.playwright-mcp/
+.registration-upload.tgz
+deploy/portainer-stack-new.yml

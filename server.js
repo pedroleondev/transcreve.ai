@@ -23,8 +23,11 @@ const { probeMedia } = require('./services/audio');
 const { downloadFromUrl } = require('./services/urlfetch');
 const { startQueueWorker, getJobProgress, retryFailedChunks } = require('./services/pipeline');
 const billing = require('./services/billing');
+const registration = require('./services/registration');
 
 const app = express();
+// Apenas na stack sem porta publicada: um proxy Traefik entre cliente e app.
+if (process.env.TRUST_PROXY_HOPS === '1') app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'turboscribe_super_secret_jwt_key_2026';
 const isProduction = process.env.NODE_ENV === 'production';
@@ -109,6 +112,7 @@ function uploadWithDynamicLimits(req, res, next) {
 async function getQuotaState(userId) {
   const user = await getAsync(`SELECT role, daily_limit FROM users WHERE id = ?`, [userId]);
   if (!user) return null;
+  if (!await registration.hasAccess(userId)) return { exempt: false, used: 0, limit: 0 };
   const limit = Number(user.daily_limit);
   if (user.role === 'admin' || limit >= 999999) {
     return { exempt: true, used: 0, limit: limit || 999999 };
@@ -127,6 +131,7 @@ async function getQuotaState(userId) {
 // Middleware: recusa 429 antes mesmo de aceitar os bytes do upload.
 async function checkDailyQuota(req, res, next) {
   try {
+    if (!await registration.hasAccess(req.user.id)) return res.status(402).json({ error: 'Escolha um plano na aba Conta. O uso exige pagamento confirmado ou gratuidade concedida pelo administrador.' });
     const quota = await getQuotaState(req.user.id);
     if (quota && !quota.exempt && quota.used >= quota.limit) {
       return res.status(429).json({
@@ -189,6 +194,7 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'landing.html')));
 app.get('/app', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 app.get('/index.html', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 app.get('/app.js', (req, res) => res.sendFile(path.join(__dirname, 'app.js')));
+app.get('/altcha.js', (req, res) => res.sendFile(path.join(__dirname, 'node_modules/altcha/dist/altcha.i18n.js')));
 
 // T-32: healthcheck para orquestradores (Docker/Traefik/Portainer). 200 com o
 // banco respondendo; 503 se o db cair — o swarm drena o tráfego na hora.
@@ -259,6 +265,13 @@ function requireAdmin(req, res, next) {
   }
 }
 
+async function requireUsageAccess(req, res, next) {
+  try {
+    if (!await registration.hasAccess(req.user.id)) return res.status(402).json({ error: 'Uso disponível após pagamento ou concessão de gratuidade. Acesse a aba Conta.' });
+    next();
+  } catch (e) { next(e); }
+}
+
 // T-02 — Isolamento multi-tenant.
 // Escopo do usuário autenticado: admin só ENLISTA tudo com ?all=true EXPLÍCITO
 // (dashboard dele não é poluído por padrão); mas em recurso INDIVIDUAL admin
@@ -282,7 +295,7 @@ async function ownedTranscription(id, scope) {
 
 // Inicializar Banco de Dados
 secrets.loadMasterKey(); // em producao, recusa subir sem APP_SECRET_KEY
-const databaseReady = initDatabase();
+const databaseReady = initDatabase().then(() => registration.init());
 
 // ----------------------------------------------------
 // ROTAS DE AUTENTICAÇÃO
@@ -395,14 +408,23 @@ async function issueVerificationToken(userId) {
 
 // POST /api/auth/register — cadastro público. Conta nasce 'pending_verification'
 // e só vira 'active' via POST /api/auth/confirm. Sem SMTP em produção → 503.
+app.get('/api/public/registration', (req, res) => res.json({ pilot: registration.enabled(), captcha_required: registration.enabled(), limit: registration.LIMIT, free_limit: registration.FREE_LIMIT }));
+app.get('/api/auth/challenge', async (req, res) => {
+  if (!rateLimit(`challenge:${req.ip}`, 30, REGISTER_WINDOW_MS)) return res.status(429).json({ error: 'Aguarde antes de tentar novamente.' });
+  try { res.set('Cache-Control', 'no-store').json(await registration.challenge()); }
+  catch (e) { res.status(e.status || 503).json({ error: 'Verificação de segurança indisponível.' }); }
+});
+
 app.post('/api/auth/register', async (req, res) => {
-  const { name, email, password } = req.body || {};
+  if (process.env.PUBLIC_REGISTRATION_ENABLED === 'false') return res.status(503).json({ error: 'Cadastro temporariamente fechado.' });
+  const { name, email, password, password_confirmation, altcha } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 120);
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanName) return res.status(400).json({ error: 'Nome é obrigatório.' });
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) return res.status(400).json({ error: 'E-mail inválido.' });
   const pwError = validRegisterPassword(password);
   if (pwError) return res.status(400).json({ error: pwError });
+  if (registration.enabled() && password !== password_confirmation) return res.status(400).json({ error: 'As senhas não conferem.' });
   // Rate limit só DEPOIS da validação: request malformada não gasta a cota do IP.
   if (!rateLimit(`register:${req.ip}`, REGISTER_MAX_PER_IP, REGISTER_WINDOW_MS)) {
     return res.status(429).json({ error: 'Muitas tentativas de cadastro. Aguarde alguns minutos e tente novamente.' });
@@ -416,6 +438,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 
   try {
+    if (registration.enabled()) await registration.consumeChallenge(altcha);
     const existing = await getAsync(`SELECT id, status FROM users WHERE email = ?`, [cleanEmail]);
     if (existing) {
       // 409 claro (aceite), sem revelar mais nada sobre a conta.
@@ -423,12 +446,15 @@ app.post('/api/auth/register', async (req, res) => {
     }
     const userId = uuidv4();
     const passHash = await bcrypt.hash(password, 10);
-    await runAsync(
+    if (registration.enabled()) await registration.createUser({ id: userId, name: cleanName, email: cleanEmail, passwordHash: passHash });
+    else await runAsync(
       `INSERT INTO users (id, name, email, password_hash, role, daily_limit, status, plan) VALUES (?, ?, ?, ?, 'user', 3, 'pending_verification', 'gratuito')`,
       [userId, cleanName, cleanEmail, passHash]
     );
     const token = await issueVerificationToken(userId);
-    const { delivered } = await sendVerificationEmail(cleanEmail, cleanName, token);
+    let delivered;
+    try { ({ delivered } = await sendVerificationEmail(cleanEmail, cleanName, token)); }
+    catch (_) { return res.status(503).json({ error: 'Conta reservada, mas o envio de e-mail falhou. Use Reenviar confirmação na tela de login.' }); }
     await logAction(userId, 'REGISTERED', { email: cleanEmail, email_delivered: delivered }, req.ip);
     res.status(201).json({
       ok: true,
@@ -438,7 +464,7 @@ app.post('/api/auth/register', async (req, res) => {
         : 'Conta criada! Enviamos o link de confirmação (modo desenvolvimento: veja o log do servidor).'
     });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.status ? e.message : 'Não foi possível concluir o cadastro.' });
   }
 });
 
@@ -640,7 +666,8 @@ app.post('/api/account/subscribe/cancel', authenticateToken, async (req, res) =>
     if (!me) return res.status(404).json({ error: 'Usuário não encontrado.' });
     await billing.cancelSubscription(me);
     await logAction(req.user.id, 'SUBSCRIPTION_CANCELLED', null, req.ip);
-    res.json({ ok: true, plan: 'gratuito' });
+    const updated = await getAsync('SELECT plan FROM users WHERE id = ?', [me.id]);
+    res.json({ ok: true, plan: updated.plan });
   } catch (e) {
     res.status(e.statusHint || 500).json({ error: e.message });
   }
@@ -996,7 +1023,7 @@ app.post('/api/transcribe/url', authenticateToken, checkDailyQuota, async (req, 
 });
 
 // Reprocessa so os blocos que falharam (job em completed_with_errors ou failed)
-app.post('/api/transcriptions/:id/retry', authenticateToken, async (req, res) => {
+app.post('/api/transcriptions/:id/retry', authenticateToken, requireUsageAccess, async (req, res) => {
   try {
     const row = await ownedTranscription(req.params.id, scopeOf(req));
     if (!row) return res.status(404).json({ error: 'Transcrição não encontrada.' });
@@ -1076,30 +1103,30 @@ app.get('/api/export/:id/:format', authenticateToken, async (req, res) => {
       case 'txt':
         const txtData = generateTXT(transcription, segments, includeTimestamps);
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.txt"`);
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(baseName)}.txt`);
         return res.send(txtData);
 
       case 'srt':
         const srtData = generateSRT(segments);
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.srt"`);
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(baseName)}.srt`);
         return res.send(srtData);
 
       case 'vtt':
         const vttData = generateVTT(segments);
         res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
-        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.vtt"`);
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(baseName)}.vtt`);
         return res.send(vttData);
 
       case 'docx':
         const docxBuffer = await generateDOCX(transcription, segments, includeTimestamps);
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.docx"`);
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(baseName)}.docx`);
         return res.send(docxBuffer);
 
       case 'pdf':
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.pdf"`);
+        res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(baseName)}.pdf`);
         return generatePDF(transcription, segments, includeTimestamps, (err, pdfBuffer) => {
           if (err) return res.status(500).send('Erro ao gerar PDF');
           res.send(pdfBuffer);
@@ -1249,7 +1276,7 @@ app.post('/api/export/bulk', authenticateToken, async (req, res) => {
 // ----------------------------------------------------
 // CHAT IA & TRADUÇÃO (OPENROUTER)
 // ----------------------------------------------------
-app.post('/api/chat', authenticateToken, async (req, res) => {
+app.post('/api/chat', authenticateToken, requireUsageAccess, async (req, res) => {
   const { transcript_text, prompt, transcription_id } = req.body;
   if (!prompt) return res.status(400).json({ error: 'Prompt é obrigatório.' });
 
@@ -1266,7 +1293,7 @@ app.post('/api/chat', authenticateToken, async (req, res) => {
   }
 });
 
-app.post('/api/translate', authenticateToken, async (req, res) => {
+app.post('/api/translate', authenticateToken, requireUsageAccess, async (req, res) => {
   const { transcript_text, target_language, transcription_id } = req.body;
   try {
     // T-02: idem — escopo por dono quando transcription_id é enviado.
@@ -1305,7 +1332,7 @@ app.get('/api/transcriptions/:id/analyses', authenticateToken, async (req, res) 
 
 // Roda o aprimoramento: corrige palavras (dicionário), ortografia, concordância
 // e estrutura o texto. Síncrono e em blocos para textos longos. Custo: tokens registrados.
-app.post('/api/transcriptions/:id/enhance', authenticateToken, async (req, res) => {
+app.post('/api/transcriptions/:id/enhance', authenticateToken, requireUsageAccess, async (req, res) => {
   try {
     // T-02: recurso alheio → 404 (não 403), como nas demais rotas.
     const owned = await ownedTranscription(req.params.id, scopeOf(req));
@@ -1332,8 +1359,21 @@ app.post('/api/transcriptions/:id/enhance', authenticateToken, async (req, res) 
     const jevSkipped = judgeSettingEnabled && userPlan !== 'ouro' && (!userRow || userRow.role !== 'admin') ? 'plano' : null;
     const judgeEnabled = judgeSettingEnabled && !jevSkipped;
 
-    const glossary = await allAsync(`SELECT wrong, correct FROM glossary ORDER BY wrong`);
+    const globalGlossary = await allAsync(`SELECT wrong, correct FROM glossary ORDER BY wrong`);
+    const userGlossary = await allAsync(`SELECT id, wrong, correct FROM user_glossary WHERE user_id = ? ORDER BY wrong`, [req.user.id]);
+    // Dicionário mesclado: termos do usuário têm prioridade sobre os globais do admin
+    const mergedMap = new Map();
+    for (const g of globalGlossary) mergedMap.set(g.wrong.toLowerCase(), g.correct);
+    for (const u of userGlossary) mergedMap.set(u.wrong.toLowerCase(), u.correct);
+    const glossary = Array.from(mergedMap.entries()).map(([wrong, correct]) => ({ wrong, correct }));
     const glossaryJson = JSON.stringify(glossary);
+
+    // Contabiliza hits determinísticos nos termos do usuário que aparecem no sourceText
+    for (const u of userGlossary) {
+      if (sourceText.toLowerCase().includes(u.wrong.toLowerCase())) {
+        await runAsync(`UPDATE user_glossary SET hit_count = hit_count + 1 WHERE id = ?`, [u.id]).catch(() => {});
+      }
+    }
 
     const chunks = splitTextIntoChunks(sourceText, 12000).map((original, index) => ({
       index,
@@ -1401,6 +1441,106 @@ app.delete('/api/admin/glossary/:id', authenticateToken, requireAdmin, async (re
 });
 
 // ----------------------------------------------------
+// T-38: DICIONÁRIO PESSOAL DE CORREÇÕES DO USUÁRIO
+// ----------------------------------------------------
+
+// Listar termos do dicionário pessoal do usuário logado
+app.get('/api/glossary/mine', authenticateToken, async (req, res) => {
+  try {
+    const rows = await allAsync(
+      `SELECT id, wrong, correct, hit_count, created_at, updated_at FROM user_glossary WHERE user_id = ? ORDER BY wrong ASC`,
+      [req.user.id]
+    );
+    res.json(rows);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Adicionar ou atualizar termo no dicionário pessoal do usuário logado
+app.post('/api/glossary/mine', authenticateToken, async (req, res) => {
+  const { wrong, correct } = req.body || {};
+  const cleanWrong = String(wrong || '').trim();
+  const cleanCorrect = String(correct || '').trim();
+  if (!cleanWrong || !cleanCorrect) {
+    return res.status(400).json({ error: 'Informe a palavra incorreta e a forma corrigida.' });
+  }
+  try {
+    const lowerWrong = cleanWrong.toLowerCase();
+    const existing = await getAsync(
+      `SELECT id FROM user_glossary WHERE user_id = ? AND wrong = ?`,
+      [req.user.id, lowerWrong]
+    );
+    if (existing) {
+      await runAsync(
+        `UPDATE user_glossary SET correct = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+        [cleanCorrect, existing.id]
+      );
+      return res.json({ success: true, id: existing.id, updated: true });
+    }
+    const id = uuidv4();
+    await runAsync(
+      `INSERT INTO user_glossary (id, user_id, wrong, correct, hit_count) VALUES (?, ?, ?, ?, 0)`,
+      [id, req.user.id, lowerWrong, cleanCorrect]
+    );
+    res.json({ success: true, id, created: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Atualizar termo específico
+app.put('/api/glossary/mine/:id', authenticateToken, async (req, res) => {
+  const { wrong, correct } = req.body || {};
+  const cleanWrong = String(wrong || '').trim();
+  const cleanCorrect = String(correct || '').trim();
+  if (!cleanWrong || !cleanCorrect) {
+    return res.status(400).json({ error: 'Informe a palavra incorreta e a forma corrigida.' });
+  }
+  try {
+    const row = await getAsync(`SELECT id FROM user_glossary WHERE id = ? AND user_id = ?`, [req.params.id, req.user.id]);
+    if (!row) return res.status(404).json({ error: 'Termo não encontrado.' });
+    await runAsync(
+      `UPDATE user_glossary SET wrong = ?, correct = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [cleanWrong.toLowerCase(), cleanCorrect, req.params.id]
+    );
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Remover termo do dicionário pessoal
+app.delete('/api/glossary/mine/:id', authenticateToken, async (req, res) => {
+  try {
+    const row = await getAsync(`SELECT id FROM user_glossary WHERE id = ? AND user_id = ?`, [req.params.id, req.user.id]);
+    if (!row) return res.status(404).json({ error: 'Termo não encontrado.' });
+    await runAsync(`DELETE FROM user_glossary WHERE id = ?`, [req.params.id]);
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Visão consolidada para o Admin no menu SAAS (padrões, SEO, IA)
+app.get('/api/admin/glossary/all', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const rows = await allAsync(`
+      SELECT ug.wrong, ug.correct, COUNT(DISTINCT ug.user_id) as users_count,
+             COALESCE(SUM(ug.hit_count), 0) as total_hits,
+             MAX(ug.updated_at) as last_updated
+      FROM user_glossary ug
+      GROUP BY ug.wrong, ug.correct
+      ORDER BY users_count DESC, total_hits DESC, ug.wrong ASC
+      LIMIT 200
+    `);
+    res.json(rows);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ----------------------------------------------------
 // PAINEL DE ADMINISTRAÇÃO SAAS (ADMIN ROUTES)
 // ----------------------------------------------------
 
@@ -1429,11 +1569,21 @@ app.get('/api/admin/metrics', authenticateToken, requireAdmin, async (req, res) 
 // Gerenciamento de Usuários
 app.get('/api/admin/users', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    const users = await allAsync(`SELECT id, name, email, role, daily_limit, status, created_at FROM users ORDER BY created_at DESC`);
+    const users = await allAsync(`SELECT id, name, email, role, daily_limit, status, plan, created_at, EXISTS (SELECT 1 FROM free_account_grants g WHERE g.user_id = users.id) AS free_granted FROM users ORDER BY created_at DESC`);
     res.json(users);
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
+});
+
+app.put('/api/admin/users/:id/free-grant', authenticateToken, requireAdmin, async (req, res) => {
+  if (!registration.enabled()) return res.status(409).json({ error: 'Piloto de cadastro não está habilitado.' });
+  if (typeof req.body.granted !== 'boolean') return res.status(400).json({ error: 'Informe granted como booleano.' });
+  try {
+    await registration.setFreeGrant(req.params.id, req.body.granted, req.user.id);
+    await logAction(req.user.id, 'ADMIN_FREE_GRANT', { target_user: req.params.id, granted: req.body.granted }, req.ip);
+    res.json({ success: true });
+  } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Falha ao atualizar gratuidade.' }); }
 });
 
 app.post('/api/admin/users', authenticateToken, requireAdmin, async (req, res) => {
@@ -1449,14 +1599,15 @@ app.post('/api/admin/users', authenticateToken, requireAdmin, async (req, res) =
 
     const userId = uuidv4();
     const passHash = await bcrypt.hash(password, 10);
-    await runAsync(
+    if (registration.enabled()) await registration.createUser({ id: userId, name, email: String(email).trim().toLowerCase(), passwordHash: passHash, role, status: 'active', dailyLimit: daily_limit });
+    else await runAsync(
       `INSERT INTO users (id, name, email, password_hash, role, daily_limit, status) VALUES (?, ?, ?, ?, ?, ?, 'active')`,
       [userId, name, email, passHash, role, daily_limit]
     );
     await logAction(req.user.id, 'ADMIN_USER_CREATED', { created_email: email, role }, req.ip);
     res.json({ success: true, id: userId });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 
@@ -1470,7 +1621,8 @@ app.put('/api/admin/users/:id', authenticateToken, requireAdmin, async (req, res
     if (role !== undefined) {
       if (!['user', 'admin'].includes(role)) return res.status(400).json({ error: 'Função inválida (use "user" ou "admin").' });
       if (isSelf && role !== 'admin') return res.status(400).json({ error: 'Você não pode rebaixar a si mesmo.' });
-      await runAsync(`UPDATE users SET role = ? WHERE id = ?`, [role, req.params.id]);
+      if (registration.enabled()) await registration.changeRole(req.params.id, role);
+      else await runAsync(`UPDATE users SET role = ? WHERE id = ?`, [role, req.params.id]);
     }
     if (status !== undefined) {
       if (!['active', 'suspended'].includes(status)) return res.status(400).json({ error: 'Status inválido (use "active" ou "suspended").' });
@@ -1490,7 +1642,7 @@ app.put('/api/admin/users/:id', authenticateToken, requireAdmin, async (req, res
     await logAction(req.user.id, 'ADMIN_USER_UPDATED', { target_user: req.params.id, role, status }, req.ip);
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: e.message });
   }
 });
 

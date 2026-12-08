@@ -23,7 +23,7 @@
 | T-10 | Corrigir `README.md` da raiz (descreve outro projeto) | 🟢 P3 | DONE |
 | T-11 | Entrada por link (YouTube/Vimeo) + arquivos de vídeo | 🟠 P1 | DONE |
 | T-12 | ~~Player fixo no rodapé~~ — **absorvida pela T-29** (reformulação UX/UI) | — | ABSORVIDA |
-| T-13 | Baixar áudio original (rota autenticada) + exportar em massa | 🔴 P0 | DONE |
+| T-13 | Baixar áudio original (rota autenticada) + exportar em massa | 🔴 P0 | DOING |
 | T-14 | ~~UX de modais~~ — **absorvida pela T-29** (reformulação UX/UI) | — | ABSORVIDA |
 | T-15 | Chave OpenRouter: entrada protegida, teste antes de salvar, cifrada em repouso | 🔴 P0 | DONE |
 | T-16 | Renomear níveis → **Base / Pro / Max** | 🟠 P1 | DONE |
@@ -38,15 +38,18 @@
 | T-25 | JEV implementado: juiz valida o aprimoramento antes de entregar | 🟠 P1 | DONE |
 | T-26 | MinIO/S3 para arquivos (camada de storage isolada) | 🟡 P2 | TODO |
 | T-27 | Asaas: assinaturas, webhook de pagamento, suspensão automática | 🔴 P0 | DONE |
-| T-28 | Landing page + auto-cadastro + confirmação de e-mail | 🔴 P0 | DONE |
+| T-28 | Landing page + auto-cadastro + confirmação de e-mail | 🔴 P0 | DOING |
 | T-29 | Reformulação UX/UI "Obsidian Wave" (4 fases; absorve T-12/T-14) | 🟠 P1 | DONE |
 | T-30 | API pública + webhooks: chave API pessoal por usuário (n8n, automações, LLMs) | 🟡 P2 | DONE |
 | T-31 | MCP server / skills sobre a API | 🟢 P3 | TODO |
-| T-32 | Deploy one-click: imagem Docker Hub + stack Portainer (KVM2/PegazusNet) + INSTALL | 🟠 P1 | DONE |
+| T-32 | Deploy GHCR + Portainer (KVM2/PegazusNet) + atualização automática | 🟠 P1 | DOING |
 | T-33 | Gravador de voz (waveform, pausar, idioma) | 🟢 P3 | TODO |
 | T-34 | Mobile da tela de detalhe: painel lateral antes do miolo, Fonte/Coluna adaptados, toolbar enxuta | 🟡 P2 | DONE |
 | T-35 | Pool de chaves OpenRouter do dono (balanceamento + circuit breaker) + JEV só no plano Ouro + remoção final do BYOK | 🔴 P0 | DONE |
 | T-36 | Observabilidade admin: consumo de cota por usuário + visão financeira (receita × custo IA × margem) | 🟡 P2 | DONE |
+| T-37 | Edição de transcrição em qualquer modo + correção rápida de palavra (selecionar → corrigir) | 🔴 P0 | TODO |
+| T-38 | Dicionário pessoal de correções com aprendizado (determinístico + fuzzy via IA/JEV) + comunidade opt-in | 🔴 P0 | TODO |
+| T-39 | Programa de afiliados (link pessoal, desconto na indicação, comissão) — fase 2 da comunidade | 🟡 P2 | TODO |
 
 **Ordeiro de execução (remodelado 28/09 — virada SaaS):** **T-08** (Postgres, fundação) → T-07 (cotas) → T-13 (export em massa) → T-28 (landing/cadastro) → T-27 (Asaas) → T-32 (deploy) → T-29 (UX/UI, pode correr em paralelo desde a Fase 1) → T-09 · T-11 · T-30 → T-26 → T-21 · T-22 · T-31 · T-33.
 Métrica de escala assumida: 35 mil usuários em 6 meses, billing via Asaas, deploy em KVM2/Portainer. T-08 vai primeiro porque billing, cadastro e API pública todos escrevem no banco — em SQLite seriam `SQLITE_BUSY` na primeira campanha.
@@ -316,7 +319,20 @@ Métrica de escala assumida: 35 mil usuários em 6 meses, billing via Asaas, dep
 ---
 
 ### T-13 — Baixar áudio original + Exportar em massa
-**Estado:** DONE (29/09/2026) · **Prioridade:** 🔴 P0 (elevada 28/09 — paridade com o concorrente e pré-requisito de valor percebido no plano pago) · **Depende de:** nada para funcionar; T-02 já garante o isolamento
+**Estado:** DOING (reaberta 26/10/2026: exportação individual sem autenticação na KVM) · **Prioridade:** 🔴 P0 · **Depende de:** T-02
+**Contexto adicional (26/10):** `tests/t13_audio_export.js`, `tests/ui_regressions.js`, `index.html` (versão do script), `package.json`, T-32 (imagem ativa e diagnóstico SSH), `services/billing.js` (somente identificação do ambiente, Asaas adiado pelo dono).
+**Toca adicional (26/10):** `tests/export_download.js`, `docs/TASKS.md`.
+**Evidência da correção (26/10/2026):**
+- Ajuste adicional: nomes com acentos nos cinco formatos enviados com `filename*=UTF-8''` e `encodeURIComponent`, compatível com o download autenticado. Imagem KVM `falou-ai:filename-fix-20261026`, backup em `/root/falou-ai/filename-fix-20261026`; mesma pendência de incorporação ao GHCR/Portainer abaixo.
+- Causa confirmada localmente e no container: `exportCurrentFile` usava `window.open` sem Bearer. Os cinco endpoints reais devolviam 401 sem token e 200 com token. Não era ausência de bibliotecas de exportação no Portainer.
+- Botão passou a reutilizar `downloadAuthenticatedBlob`; timestamps e nome do arquivo preservados. Versão do script incrementada para invalidar cache.
+- `node tests/export_download.js`: PASS para TXT/PDF/SRT/DOCX/VTT, timestamps, erro 401 sem download e ausência de seleção. `node tests/ui_regressions.js`: 13/13 PASS; `node --check app.js`: PASS.
+- KVM: imagem `falou-ai:export-fix-20261026-v2`, derivada somente da imagem ativa `sha256:67ed0d6d79057ba67d716cd1df808008a17b800f41c42d71dd00df0a0a0a53fc`, alterando apenas handler de exportação e versão do script no HTML. Serviço `falou-ai_falou_app` Running e HTTPS `/api/health` 200. Backup da spec e arquivos anteriores em `/root/falou-ai/export-hotfix-20261026` (spec 0600).
+- Função do JavaScript publicado executada em VM com DOM simulado contra API HTTPS real: 5/5 respostas 200 e blobs não vazios. PDF com assinatura `%PDF-`, DOCX `PK`. Não equivale a teste visual de navegador.
+- Regressão `tests/t13_audio_export.js` em container descartável, banco isolado e provider mock: 29/31 PASS. Duas falhas preexistentes: admin sem `all=true` acessa áudio e exportação em lote, divergindo do contrato do teste; não corrigidas neste hotfix.
+- Suíte geral local `node test_suite.js`: 3/41; servidor local e Docker Desktop indisponíveis, banco local antigo e chave de cifra incompatível. Não usada como evidência de saúde de produção.
+- **Pendente antes de DONE:** incorporar o patch à imagem oficial do GHCR e sincronizar a definição salva no Portainer. A imagem de hotfix existe somente na KVM; redeploy da definição antiga pode revertê-la. Não publicar todas as alterações locais pendentes junto com este patch. Validar política administrativa e repetir a regressão completa.
+- **Prioridade do dono:** Asaas permanece sandbox; não há outro bug de cobrança relatado. Migrar para cobranças oficiais somente depois de validar funcionalidades da demonstração gratuita.
 **Por quê:** (a) o painel de detalhe da referência oferece "Baixar áudio"; o nosso não tem. Hoje o áudio só é acessível pela URL `/uploads/...` com token na query (fragilidade já mapeada). A forma certa é uma **rota autenticada dedicada**. (b) A barra de ações em massa da referência tem Exportar; a nossa só tem Mover e Excluir — para quem processa 50 arquivos, exportar um a um é inaceitável.
 **Contexto:** `server.js` (rotas `/api/export/:id/:format`, `/uploads`), `app.js` (barra de ações em massa), `services/exporter.js`
 **Toca:** `server.js`, `app.js`, `index.html`, `package.json` (zip)
@@ -723,7 +739,11 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 ---
 
 ### T-28 — Landing page + auto-cadastro + confirmação de e-mail
-**Estado:** DONE (01/10/2026) · **Prioridade:** 🔴 P0 · **Depende de:** T-08 (fase 2 — cadastro escreve no banco); design base pronto no Stitch (`transcreve.ai_landing_page_oficial`)
+**Estado:** DOING (reaberta 22/10/2026) · **Prioridade:** 🔴 P0 · **Depende de:** T-08 (fase 2 — cadastro escreve no banco); design base pronto no Stitch (`transcreve.ai_landing_page_oficial`)
+**Extensão autorizada (22/10):** piloto de 50 contas de clientes, até 10 gratuidades escolhidas pelo administrador; confirmação de senha, ALTCHA e SMTP Gmail. Confirmação de e-mail não concede uso. Cancelamento não concede gratuidade automática.
+**Contexto adicional:** `services/billing.js`, `services/mailer.js`, `services/transcript-editor.js` (transações dedicadas), `landing.html` (cadastro), `app.js` (conta/admin), `deploy/portainer-stack.yml`, `docs/INSTALL.md`, diagnóstico SSH KVM2.
+**Toca adicional:** `services/registration.js`, `tests/registration.js`, `tests/registration_integration.js`, `package-lock.json`, `deploy/portainer-stack.yml`, `docs/INSTALL.md`, `docs/product.md`, `docs/stack.md`, `docs/TASKS.md`, `services/billing.js`.
+**Aceite adicional:** 51ª conta e 11ª gratuidade recusadas inclusive sob concorrência; uso bloqueado sem pagamento/gratuidade; desafio expirado/reutilizado recusado; SMTP autenticado; implantação e fluxo público verificados.
 **Por quê:** hoje não há porta de entrada: quem quiser usar precisa que o admin crie a conta. A landing é o funil: visitante → demo/argumento → cadastro → e-mail confirmado → primeiro upload. É a peça que transforma o sistema em produto vendável.
 **Contexto:** `server.js` (auth público), `db.js` (users + email_verifications), material do Stitch em `files_frontend_example/stitch_transcreve.ai_mobile_redesign/transcreve.ai_landing_page_oficial/`
 **Toca:** `landing.html` (novo, separado da SPA), `services/mailer.js` (novo), `server.js` (rotas públicas de cadastro + verificação), `app.js` (deep-link de confirmação), `index.html`, `docker-compose.yml`, `.env.example`, `package.json` (nodemailer), `db.js`, `scripts/migrate-sqlite-to-postgres.js` (PG_DDL), `test_suite.js`
@@ -817,9 +837,11 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 ---
 
 ### T-32 — Deploy one-click (Portainer/KVM2, imagem Docker Hub, INSTALL)
-**Estado:** DONE (05/10/2026) · **Prioridade:** 🟠 P1 · **Depende de:** T-08 (fase 2), T-27 (Asaas), T-28 (landing)
+**Estado:** DOING (reaberta 20/10/2026) · **Prioridade:** 🟠 P1 · **Depende de:** T-08 (fase 2), T-27 (Asaas), T-28 (landing)
 **Por quê:** o deploy oficial roda no Portainer do KVM2 (swarm ORION, rede PegazusNet, Traefik externo com Let's Encrypt). O caminho devia ser: push na main → imagem publicada no Docker Hub → stack sobe no Portainer preenchendo envs. Antes disso, o compose era só dev (bind-mount de código, segredos default, cert autoassinado).
+**Contexto adicional (20/10):** `db.js:20-30`, `server.js:1-55`, `README.md`, `.gitignore`, `package.json`, diagnóstico SSH da KVM (serviços/labels/logs, sem segredos).
 **Contexto:** `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `deploy/portainer-stack.yml` (novo), `.github/workflows/docker-publish.yml` (novo), `.env.example`, `docs/INSTALL.md`
+**Toca adicional (20/10):** `scripts/deploy-portainer.js`, `tests/deploy-portainer.js`, `README.md`, `docs/TASKS.md`.
 **Toca:** `Dockerfile` (+HEALTHCHECK), `.dockerignore`, `docker-compose.yml`, `db.js` (seed admin via env), `server.js` (+`/api/health`), `deploy/portainer-stack.yml` (novo), `.github/workflows/docker-publish.yml` (novo), `.env.example`, `docs/INSTALL.md`
 **Aceite:**
 - [x] Stack de produção sem bind-mount de código — a imagem `ghcr.io/pedroleondev/falou-ai:latest` (GHCR, privada) é o artefato (`deploy/portainer-stack.yml`, padrão swarm do ORION: PegazusNet externa, volumes externos, labels Traefik + letsencryptresolver, limits de CPU/memória)
@@ -830,6 +852,17 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 
 **Evidência:**
 - **05/10/2026:** build local da imagem validado (`docker build -t falou-ai:test .`) e teste de produção com banco novo em container limpo: boot 200, `/api/health` ok, login com o admin vindo de `ADMIN_EMAIL`/`ADMIN_PASSWORD` funciona, e o usuário demo `pedro.leon23@gmail.com/user123` **não existe** (401). Teste negativo: produção sem `ADMIN_PASSWORD` → servidor recusa subir com "ADMIN_PASSWORD obrigatoria em producao". Correção no caminho: o guard foi movido para dentro do `if (!adminUser)` — banco existente (deploy local atual) não pode ser derrubado pela falta da env. `node --check` em `db.js`/`server.js`; `tests/ui_regressions.js` 13/13; boot 200 local. `.dockerignore` reforçado (.env, uploads, screenshots, certs, .edge-*). **Registry:** GHCR privado (`ghcr.io/pedroleondev/falou-ai`) — autenticação do workflow automática via `GITHUB_TOKEN`; o dono só gera um PAT `read:packages` e cadastra no Portainer → Registries para o swarm puxar a imagem privada. **Passos operacionais do dono (fora do código):** PAT `read:packages` + registry `ghcr` no Portainer, criar volumes `falou_uploads`/`falou_pgdata` no manager, subir a stack no Portainer com as envs da tabela do INSTALL, configurar webhook Asaas (`https://dominio/api/webhooks/asaas` + token) e SMTP.
+
+**Reabertura — 20/10/2026 (KVM2 real):**
+- SSH confirmado na KVM2 (IP fora do repositório público); Swarm manager pegazus, Docker 29.8.1, Traefik 3.5.3, PegazusNet overlay. App e banco 0/1; GHCR baixou a imagem. Banco falha por POSTGRES_PASSWORD vazio; app com ENOTFOUND falou_db. ADMIN_EMAIL/ADMIN_PASSWORD também vazios. HTTPS público /api/health retornou 404 (DNS passa pelo Cloudflare).
+- Stack corrigida: obrigatórias com validação de valor vazio, PG* sem interpolar senha numa URL, domínio falou-ai, rede privada do banco, concorrência 1/2, rollback stop-first e Watchtower removido. Compose local preservado.
+- Actions: build -> digest -> API Portainer, preservando envs e verificando versão ativa + saúde HTTPS; habilitação explícita via PORTAINER_DEPLOY_ENABLED e token no environment production.
+- Validação: node --test tests/deploy-portainer.js **4/4 PASS**; node --check scripts/deploy-portainer.js PASS; docker stack config PASS com valores de teste e rejeição esperada de senha vazia; git diff --check PASS.
+- Suíte geral executada no container local: docker exec transcreveai-app node test_suite.js **41/85 PASS**. Falha inicial de autenticação do admin da suíte (e-mail fixo admin@turboscribe.local); testes dependentes retornaram 401. Não representa validação ponta a ponta do deploy; não alterar credenciais existentes para fazer a suíte passar.
+- **20/10 — correção operacional autorizada:** volume falou_pgdata confirmado vazio (0 entradas, sem PG_VERSION). Credenciais geradas em /root/falou-ai/initial-credentials.json (0600); backup das specs anteriores no mesmo diretório. Via SSH, senha do banco e admin pedro.leon23@gmail.com definidos, DATABASE_URL substituída por PG*, concorrência 1/2. HTTPS /api/health retornou {"ok":true,"uptime_seconds":60}; /app carregou a tela de login. Após timeouts transitórios, SSH voltou: app 1/1 e banco 1/1 confirmados; login via POST /api/auth/login dentro do container retornou 200 com token.
+- [ ] Sincronizar as envs e o YAML salvos no Portainer com a correção operacional (token ainda pendente; não redeployar a definição antiga vazia).
+- [ ] Configurar variáveis/token no GitHub e habilitar job de deploy.
+- [ ] Confirmar 1/1, login, transcrição real e atualização automática na KVM antes de marcar DONE.
 
 ---
 

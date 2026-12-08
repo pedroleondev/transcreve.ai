@@ -72,6 +72,7 @@ async function main() {
       ...process.env,
       NODE_ENV: 'test',
       PORT: String(PORT),
+      DB_DRIVER: 'sqlite',
       DB_PATH: dbPath,
       TRANSCRIBE_PROVIDER: 'mock',
       MOCK_LATENCY_MS: '3000',

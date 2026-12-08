@@ -9,7 +9,7 @@
   <!-- SEO social: ao publicar em domínio próprio, trocar og:image/og:url pelas URLs absolutas -->
   <meta property="og:type" content="website">
   <meta property="og:title" content="Falou.ai · Transforme áudio em texto com IA">
-  <meta property="og:description" content="Transcrição em PT-BR com precisão de pontuação, aprimoramento com IA e leitura karaokê. Sem cartão, 3 transcrições por dia grátis.">
+  <meta property="og:description" content="Transcrição em PT-BR com precisão de pontuação, aprimoramento com IA e leitura karaokê. Cadastros limitados. Planos para transcrever.">
   <meta property="og:image" content="/assets/landing/cena-editor.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2300F2FE'/%3E%3Cpath d='M10.5 16c0-1.9 1.4-3.4 3.1-3.4 2.7 0 3.2 6.8 5.8 6.8 1.7 0 3.1-1.5 3.1-3.4s-1.4-3.4-3.1-3.4c-2.6 0-3.1 6.8-5.8 6.8-1.7 0-3.1-1.5-3.1-3.4z' fill='%2306080F'/%3E%3C/svg%3E">
@@ -113,6 +113,7 @@
       html { scroll-behavior: auto; }
     }
   </style>
+  <script type="module" src="/altcha.js"></script>
 </head>
 <body class="bg-obsidian text-mist antialiased">
 
@@ -132,7 +133,7 @@
       </nav>
       <div class="flex items-center gap-2">
         <a href="/app" class="text-sm font-bold text-mist/80 hover:text-cyber transition px-3 py-2">Entrar</a>
-        <button onclick="openRegisterModal()" class="btn-press hidden sm:inline-flex bg-cyber hover:bg-[#00dce6] text-obsidian text-sm font-extrabold px-4 py-2 rounded-full transition">Criar conta grátis</button>
+        <button onclick="openRegisterModal()" class="btn-press hidden sm:inline-flex bg-cyber hover:bg-[#00dce6] text-obsidian text-sm font-extrabold px-4 py-2 rounded-full transition">Criar conta</button>
         <button onclick="openRegisterModal()" class="btn-press sm:hidden bg-cyber hover:bg-[#00dce6] text-obsidian text-xs font-extrabold px-3 py-2 rounded-full transition">Criar conta</button>
         <button onclick="toggleDrawer(true)" class="md:hidden touch-target -mr-1 p-2 rounded-lg text-mist/80 hover:text-cyber transition" aria-label="Abrir menu">
           <i data-lucide="menu" class="w-5 h-5"></i>
@@ -155,7 +156,7 @@
     <a href="#faq" onclick="toggleDrawer(false)" class="px-3 py-3 rounded-xl font-bold text-sm hover:bg-raised hover:text-cyber transition">FAQ</a>
     <div class="mt-auto space-y-2 pt-4 border-t border-line">
       <a href="/app" class="block text-center border border-line hover:border-cyber/50 font-bold text-sm py-2.5 rounded-full transition">Entrar</a>
-      <button onclick="toggleDrawer(false); openRegisterModal()" class="btn-press w-full bg-cyber text-obsidian font-extrabold text-sm py-2.5 rounded-full transition">Criar conta grátis</button>
+      <button onclick="toggleDrawer(false); openRegisterModal()" class="btn-press w-full bg-cyber text-obsidian font-extrabold text-sm py-2.5 rounded-full transition">Criar conta</button>
     </div>
   </aside>
 
@@ -174,13 +175,13 @@
       </p>
       <div class="rv rv-d4 mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
         <button onclick="openRegisterModal()" class="btn-press btn-pill btn-pill-fill w-full sm:w-auto bg-cyber text-obsidian font-extrabold px-8 py-3.5 text-base">
-          <span class="relative z-10">Começar agora, é grátis</span>
+          <span class="relative z-10">Criar minha conta</span>
         </button>
         <a href="/app" class="btn-press btn-pill btn-pill-outline w-full sm:w-auto text-center text-mist font-bold px-8 py-3.5 text-base">
           <span class="relative z-10">Já tenho conta</span>
         </a>
       </div>
-      <p class="rv rv-d5 mt-4 text-xs text-mist/40">Sem cartão de crédito. 3 transcrições por dia no plano gratuito.</p>
+      <p class="rv rv-d5 mt-4 text-xs text-mist/40">50 vagas de cadastro. Até 10 gratuidades concedidas pelo administrador.</p>
 
       <!-- Tour real do app: GIF por viewport (desktop e mobile) -->
       <div class="rv rv-d5 mt-14 shot-glow max-w-4xl mx-auto">
@@ -315,7 +316,7 @@
           <button disabled class="w-full mt-6 bg-raised text-mist/40 font-bold text-sm py-2.5 rounded-full cursor-not-allowed">Cobrança em breve</button>
         </div>
       </div>
-      <p class="rv text-center text-xs text-mist/40 mt-6">A cobrança online (cartão, boleto e Pix) será ativada em breve. Enquanto isso, o plano Gratuito está aberto para todos.</p>
+      <p class="rv text-center text-xs text-mist/40 mt-6">Piloto limitado a 50 contas. Até 10 gratuidades são concedidas pelo administrador. As demais contas precisam de pagamento confirmado para transcrever.</p>
     </div>
   </section>
 
@@ -339,7 +340,7 @@
         </details>
         <details class="rv rv-d3 group border-b border-line/70 py-5">
           <summary class="font-bold cursor-pointer list-none flex justify-between items-center gap-4">Preciso de cartão para começar? <i data-lucide="chevron-down" class="w-4 h-4 shrink-0 text-mist/50 group-open:rotate-180 transition-transform duration-200"></i></summary>
-          <p class="text-sm text-mist/60 mt-3">Não. O plano Gratuito é aberto: crie a conta, confirme o e-mail e comece a transcrever na hora.</p>
+          <p class="text-sm text-mist/60 mt-3">Não é necessário cartão para criar a conta e confirmar seu e-mail. Para transcrever, você precisa de pagamento confirmado ou de uma das 10 gratuidades concedidas pelo administrador.</p>
         </details>
       </div>
     </div>
@@ -350,7 +351,7 @@
     <div class="max-w-2xl mx-auto text-center">
       <h2 class="rv text-3xl sm:text-4xl font-extrabold">Pare de transcrever na mão <span class="text-cyber glow-text">hoje</span></h2>
       <button onclick="openRegisterModal()" class="rv rv-d2 btn-press btn-pill btn-pill-fill mt-8 bg-cyber text-obsidian font-extrabold px-10 py-4 text-base">
-        <span class="relative z-10">Criar conta gratuita</span>
+        <span class="relative z-10">Criar conta</span>
       </button>
     </div>
   </section>
@@ -374,7 +375,7 @@
 
       <div id="register-form-view">
         <h3 class="text-lg font-extrabold flex items-center gap-2"><i data-lucide="user-plus" class="w-5 h-5 text-cyber"></i> Criar sua conta</h3>
-        <p class="text-xs text-mist/50 mt-1">Grátis, sem cartão. Você confirma o e-mail e já pode transcrever.</p>
+        <p class="text-xs text-mist/50 mt-1">Confirme seu e-mail e escolha um plano. Gratuidade somente por concessão do administrador.</p>
         <form onsubmit="submitRegister(event)" class="mt-5 space-y-3">
           <div>
             <label class="block text-xs font-bold text-mist/70 mb-1">Nome</label>
@@ -388,8 +389,13 @@
             <label class="block text-xs font-bold text-mist/70 mb-1">Senha</label>
             <input id="reg-password" type="password" required minlength="8" autocomplete="new-password" placeholder="Mín. 8 caracteres, com letra e número" class="w-full bg-obsidian border border-line rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-cyber outline-none">
           </div>
+          <div>
+            <label for="reg-password-confirm" class="block text-xs font-bold text-mist/70 mb-1">Confirmar senha</label>
+            <input id="reg-password-confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password" class="w-full bg-obsidian border border-line rounded-xl px-3 py-2.5 text-sm focus:ring-2 focus:ring-cyber outline-none">
+          </div>
+          <altcha-widget id="reg-altcha" challengeurl="/api/auth/challenge" language="pt-br"></altcha-widget>
           <p id="reg-error" class="text-xs text-red-400 hidden"></p>
-          <button type="submit" id="reg-submit" class="btn-press w-full bg-cyber hover:bg-[#00dce6] text-obsidian font-extrabold text-sm py-3 rounded-full transition">Criar conta grátis</button>
+          <button type="submit" id="reg-submit" class="btn-press w-full bg-cyber hover:bg-[#00dce6] text-obsidian font-extrabold text-sm py-3 rounded-full transition">Criar conta</button>
           <p class="text-[11px] text-mist/40 text-center">Já tem conta? <a href="/app" class="text-cyber font-bold hover:underline">Entrar</a></p>
         </form>
       </div>
@@ -583,13 +589,16 @@
       btn.disabled = true;
       btn.textContent = 'Criando…';
       try {
+        if (document.getElementById('reg-password').value !== document.getElementById('reg-password-confirm').value) throw new Error('As senhas não conferem.');
         const res = await fetch('/api/auth/register', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: document.getElementById('reg-name').value,
             email: document.getElementById('reg-email').value,
-            password: document.getElementById('reg-password').value
+            password: document.getElementById('reg-password').value,
+            password_confirmation: document.getElementById('reg-password-confirm').value,
+            altcha: new FormData(e.target).get('altcha')
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -601,11 +610,12 @@
         trackRegisterSuccess();
         if (window.lucide) lucide.createIcons();
       } catch (err) {
+        document.getElementById('reg-altcha').reset?.();
         errEl.textContent = err.message;
         errEl.classList.remove('hidden');
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Criar conta grátis';
+        btn.textContent = 'Criar conta';
       }
     }
   </script>

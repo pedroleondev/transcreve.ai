@@ -118,56 +118,99 @@ docker compose restart traefik
 
 > **Atenção:** `certs/rootCA-key.pem` é a chave privada da sua CA — quem a tiver pode assinar certificados que o seu navegador confia. Está no `.gitignore` de propósito; nunca committe a pasta `certs/`.
 
-### Portainer + swarm (KVM2/ORION, rede PegazusNet + Traefik externo) — trilha de produção
+### Portainer + Swarm na KVM2 — produção
 
-É o caminho usado no deploy oficial. A imagem
-`ghcr.io/pedroleondev/falou-ai:latest` (GitHub Container Registry — privada,
-só sua conta puxa) é publicada automaticamente a cada push na `main`
-(GitHub Actions, `.github/workflows/docker-publish.yml`). Autenticação é
-automática via `GITHUB_TOKEN`: **nenhuma conta externa, nenhum secret manual**.
+Domínio: **https://falou-ai.pegazus.tech**. Use exclusivamente
+[deploy/portainer-stack.yml](../deploy/portainer-stack.yml) na stack **falou-ai**.
+O compose da raiz é para desenvolvimento no notebook (bind-mount e Traefik local).
+O arquivo local portainer-stack-new.yml não é uma stack válida.
 
-**Uma vez, no GitHub (para o Portainer puxar a imagem privada):**
-1. GitHub → seu avatar → Settings → Developer settings → Personal access
-   tokens → Tokens (classic) → Generate new token → marque **somente**
-   `read:packages` → Generate → **copie o token** (só aparece 1x).
-2. Portainer → Registries → Add registry → **Custom**:
-   - Name: `ghcr`
-   - Registry URL: `ghcr.io`
-   - Username: `pedroleondev`
-   - Password: o token do passo 1
+**Diagnóstico em 20/10/2026:** SSH confirmou Swarm ativo, PegazusNet overlay e
+Traefik v3.5.3. A imagem privada já estava disponível. Banco e app estavam 0/1:
+POSTGRES_PASSWORD vazio impedia inicializar o PostgreSQL; o app falhava com
+ENOTFOUND falou_db. ADMIN_EMAIL e ADMIN_PASSWORD também estavam vazios.
+Não era falta de memória: havia aproximadamente 5,5 GiB disponíveis naquele momento.
 
-Pronto — o Portainer agora autentica no depósito privado do GitHub.
+**Primeira configuração:**
 
-**Uma vez, no manager do swarm:**
-```bash
-docker volume create falou_uploads
-docker volume create falou_pgdata
-# PegazusNet já existe no ORION; se não existir:
-docker network create --driver overlay PegazusNet
-```
+1. DNS A de falou-ai.pegazus.tech deve apontar para a KVM. Se houver AAAA,
+   ele também deve alcançar este servidor. Traefik já usa websecure e letsencryptresolver.
+2. No manager, criar volumes externos (não apagar/recriar volumes existentes):
+   docker volume create falou_uploads e docker volume create falou_pgdata.
+3. Portainer → Registries: manter ghcr.io com usuário pedroleondev e PAT
+   read:packages. O GITHUB_TOKEN do Actions publica imagens; não substitui a
+   credencial permanente do Portainer para baixá-las.
+4. Na stack falou-ai, preencher as variáveis abaixo e substituir o editor
+   pelo arquivo versionado. Remover o serviço Watchtower apenas desta stack.
+   Watchtower não é o mecanismo de atualização dos serviços Swarm.
+5. Deploy e verificar falou_app e falou_db em 1/1, depois /api/health e /app.
 
-**No Portainer:** Stacks → Add stack → cole o conteúdo de
-`deploy/portainer-stack.yml` e preencha as variáveis no editor de env:
-
-| Variável | O que é |
+| Variável da stack | Configuração |
 |---|---|
-| `FALOU_DOMAIN` | domínio público, ex: `falou.pegazus.tech` (A/AAAA apontado pro KVM2) |
-| `JWT_SECRET` / `APP_SECRET_KEY` | aleatórios longos (guarde o `APP_SECRET_KEY` — cifra a chave OpenRouter no banco) |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | do primeiro admin (seed único; mín. 8 chars) |
-| `OPENROUTER_API_KEY` | seed da 1ª chave do pool; as demais entram pelo painel admin |
-| `FALOU_DB_PASSWORD` | senha interna do postgres (não exposta fora da rede) |
-| `ASAAS_API_KEY` / `ASAAS_API_URL` / `ASAAS_WEBHOOK_TOKEN` | produção: key de `www.asaas.com` + token configurado no painel Asaas (Webhooks → URL `https://SEU_DOMINIO/api/webhooks/asaas`) |
-| `SMTP_*` | e-mail transacional; sem ele o cadastro público fica fechado (503) |
+| FALOU_DOMAIN | falou-ai.pegazus.tech (padrão) |
+| JWT_SECRET | Aleatório longo, obrigatório |
+| APP_SECRET_KEY | Aleatório com pelo menos 32 caracteres; preservar junto ao backup |
+| ADMIN_EMAIL / ADMIN_PASSWORD | Obrigatórios; senha com pelo menos 8 caracteres, usados no primeiro seed |
+| FALOU_DB_PASSWORD | Obrigatória; mesma senha no banco e app, via campos PG separados |
+| OPENROUTER_API_KEY | Seed opcional; pode cadastrar a chave depois no painel admin |
+| WORKER_CONCURRENCY / CHUNK_CONCURRENCY | Padrões 1 / 2 para compartilhar a KVM com os outros apps |
+| BILLING_STRICT | false para uso pessoal sem cobrança; true exige ASAAS_WEBHOOK_TOKEN |
+| ASAAS_API_KEY / ASAAS_WEBHOOK_TOKEN | Preencher ao ativar cobrança |
+| SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_SECURE / MAIL_FROM | Configurar para cadastro público; sem SMTP ele permanece fechado |
+| FALOU_IMAGE | Actions preenche o digest; primeiro deploy usa latest |
 
-**Depois do deploy:** acesse `https://SEU_DOMINIO/app`, faça login com o admin
-do seed, cadastre as chaves do pool OpenRouter (aba **Chaves OpenRouter API**),
-ajuste o custo unitário em **Uso & Custos** e teste uma transcrição real.
+As variáveis obrigatórias vazias agora impedem o deploy na validação do YAML.
+A senha do Postgres só inicializa um volume novo: alterá-la na stack não troca
+uma senha já gravada no banco. O banco usa rede privada backend, sem porta publicada.
+APP_SECRET_KEY nunca deve ser regenerada ao atualizar uma instalação existente.
 
-**Backup em produção** (agende no host, ex. cron diário):
+**Atualização automática após push na main:**
+
+O workflow publica no GHCR e só depois atualiza o Portainer pela API. Não depende
+de notebook ligado, Watchtower ou webhook Business. A stack precisa ser criada
+pelo editor/upload, sem uma segunda automação GitOps concorrente.
+
+No GitHub → Settings → Environments → production, cadastrar:
+
+| Tipo | Nome | Valor |
+|---|---|---|
+| Variable | PORTAINER_URL | https://portainer.pegazus.tech |
+| Variable | PORTAINER_STACK_ID | ID numérico da stack falou-ai na URL do Portainer |
+| Secret | PORTAINER_API_KEY | Token de acesso criado em My account → Access tokens no Portainer, com acesso à stack/ambiente |
+
+Em Settings → Secrets and variables → Actions → **Variables do repositório**,
+criar PORTAINER_DEPLOY_ENABLED=true apenas depois de corrigir o primeiro deploy.
+A chave da API fica em Secret, nunca em arquivo versionado ou log. Não enviar a
+chave SSH pessoal ao GitHub; este fluxo usa a API HTTPS do Portainer.
+
+O script scripts/deploy-portainer.js lê e preserva as envs atuais, atualiza o
+conteúdo da stack a partir do repositório e fixa FALOU_IMAGE no digest do build.
+Prune remove serviços retirados **somente desta stack** (o Watchtower antigo).
+O job espera o digest correto no serviço/tarefa, a conclusão do rolling update e
+HTTPS /api/health saudável. Rollback ou timeout fazem o Actions falhar.
+Build de tag publica imagem, mas só main implanta automaticamente.
+
+**Rotina local → produção:** desenvolver/testar no compose local, commitar em
+branch, integrar na main e enviar ao GitHub. Não versionar .env, banco ou uploads.
+O compose local continua independente. Uma publicação de código não transfere
+as transcrições locais; migrar o histórico exige backup/restauração do banco e
+uploads, preservando APP_SECRET_KEY. Não copiar SQLite por cima do Postgres.
+
+**Rollback:** no editor de envs do Portainer, definir FALOU_IMAGE para o digest
+anterior e atualizar a stack. O Swarm também faz rollback de imagem se a atualização
+falhar. Isso não desfaz migrações de banco; fazer backup antes de mudanças de schema.
+Uma réplica e stop-first implicam uma breve interrupção durante atualizações;
+publicar quando a fila estiver ociosa evita interromper transcrições.
+
+**Backup no host** (guardar também fora da KVM e proteger os segredos):
+
 ```bash
-docker exec $(docker ps -q -f name=falou_db) pg_dump -U falou -Fc falou > backup_falou_$(date +%F).dump
-docker run --rm -v falou_uploads:/data -v $PWD:/backup alpine tar czf /backup/falou_uploads_$(date +%F).tar.gz -C /data .
+docker exec $(docker ps -q -f name=falou-ai_falou_db) pg_dump -U falou -Fc falou > backup_falou.dump
+docker run --rm -v falou_uploads:/data:ro -v "$PWD":/backup alpine tar czf /backup/falou_uploads.tar.gz -C /data .
 ```
+
+Em um Swarm com vários managers, fixar os serviços no nó dos volumes antes de
+expandir o cluster; volumes locais não migram automaticamente entre nós.
 
 ## 4C. Instalação direta com Node.js (sem Docker)
 

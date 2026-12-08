@@ -364,11 +364,53 @@ async function processJob(task) {
   console.log(`[Pipeline] Iniciando ${task.id} (${task.file_name})`);
   const chunks = await ensureChunks(task);
   await transcribeChunks(task);
-  const { segments, rawText, modelUsed, failed } = await assemble(task);
+  const { segments, rawText: assembledRaw, modelUsed, failed } = await assemble(task);
+
+  // T-38: Correção determinística local pós-transcrição (custo zero de tokens)
+  // Carrega dicionário do usuário dono da transcrição e do admin global
+  let finalSegments = segments;
+  try {
+    const userTerms = task.user_id ? await allAsync(`SELECT id, wrong, correct FROM user_glossary WHERE user_id = ? ORDER BY wrong ASC`, [task.user_id]) : [];
+    const globalTerms = await allAsync(`SELECT wrong, correct FROM glossary ORDER BY wrong ASC`);
+    const replaceMap = new Map();
+    for (const g of globalTerms) replaceMap.set(g.wrong.trim().toLowerCase(), g.correct.trim());
+    for (const u of userTerms) replaceMap.set(u.wrong.trim().toLowerCase(), u.correct.trim());
+
+    if (replaceMap.size > 0) {
+      // Ordena por comprimento decrescente para substituir frases/termos mais longos antes
+      const sortedEntries = Array.from(replaceMap.entries()).sort((a, b) => b[0].length - a[0].length);
+      const escapeRegExp = str => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+      finalSegments = segments.map(seg => {
+        let text = seg.text || '';
+        let hit = false;
+        for (const [wrong, correct] of sortedEntries) {
+          const re = new RegExp(`\\b${escapeRegExp(wrong)}\\b`, 'gi');
+          if (re.test(text)) {
+            text = text.replace(re, correct);
+            hit = true;
+          }
+        }
+        return { ...seg, text };
+      });
+
+      // Contabiliza hits nos termos do usuário
+      for (const u of userTerms) {
+        const re = new RegExp(`\\b${escapeRegExp(u.wrong.trim().toLowerCase())}\\b`, 'i');
+        if (finalSegments.some(s => re.test(s.text || ''))) {
+          await runAsync(`UPDATE user_glossary SET hit_count = hit_count + 1 WHERE id = ?`, [u.id]).catch(() => {});
+        }
+      }
+    }
+  } catch (errGlossary) {
+    console.warn(`[Pipeline] ${task.id}: falha ao aplicar correções determinísticas:`, errGlossary.message);
+  }
+
+  const rawText = finalSegments.map(s => (s.text || '').trim()).filter(Boolean).join(' ');
   const summary = await analyze(task, rawText);
 
   await runAsync(`DELETE FROM segments WHERE transcription_id = ?`, [task.id]);
-  for (const seg of segments) {
+  for (const seg of finalSegments) {
     await runAsync(
       `INSERT INTO segments (id, transcription_id, speaker, start_time, end_time, text, words_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [uuidv4(), task.id, seg.speaker || 'Locutor 1', seg.start, seg.end, seg.text,

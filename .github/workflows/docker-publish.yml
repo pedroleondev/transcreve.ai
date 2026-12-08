@@ -22,14 +22,37 @@ on:
 env:
   IMAGE: ghcr.io/pedroleondev/falou-ai
 
+# Não interromper um deploy em andamento com um novo push.
+concurrency:
+  group: falou-production
+  cancel-in-progress: false
+
 jobs:
   build-push:
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validar contrato do deploy
+        run: node --test tests/deploy-portainer.js
+
+      - name: Validar YAML Swarm sem segredos reais
+        env:
+          JWT_SECRET: validation-only
+          APP_SECRET_KEY: validation-only-32-characters-long
+          ADMIN_EMAIL: test@example.invalid
+          ADMIN_PASSWORD: validation-only
+          FALOU_DB_PASSWORD: validation-only
+        run: docker stack config -c deploy/portainer-stack.yml > /dev/null
 
       - uses: docker/setup-buildx-action@v3
 
@@ -51,6 +74,7 @@ jobs:
             type=sha,prefix=sha-
 
       - name: Build e push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -59,3 +83,25 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build-push
+    if: github.ref == 'refs/heads/main' && vars.PORTAINER_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Atualizar stack no Portainer e verificar HTTPS
+        env:
+          PORTAINER_URL: ${{ vars.PORTAINER_URL }}
+          PORTAINER_STACK_ID: ${{ vars.PORTAINER_STACK_ID }}
+          PORTAINER_STACK_NAME: falou-ai
+          PORTAINER_API_KEY: ${{ secrets.PORTAINER_API_KEY }}
+          FALOU_IMAGE: ${{ env.IMAGE }}@${{ needs.build-push.outputs.digest }}
+        run: node scripts/deploy-portainer.js

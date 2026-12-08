@@ -16,3 +16,7 @@ traefik
 .github
 tests/fixtures/long
 deploy
+# Backups locais podem conter banco, uploads e .env; nunca entram na imagem.
+backups
+.venv
+venv

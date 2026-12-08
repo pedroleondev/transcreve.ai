@@ -32,6 +32,7 @@ const TABLE_ORDER = [
   'transcription_chunks',
   'ai_analyses',
   'glossary',
+  'user_glossary',
   'api_keys',
   'system_settings',
   'system_logs',
@@ -138,6 +139,16 @@ CREATE TABLE IF NOT EXISTS glossary (
   correct TEXT NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS user_glossary (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  wrong TEXT NOT NULL,
+  correct TEXT NOT NULL,
+  hit_count INTEGER DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_user_glossary_user ON user_glossary(user_id, wrong);
 CREATE TABLE IF NOT EXISTS api_keys (
   id TEXT PRIMARY KEY,
   provider TEXT NOT NULL,

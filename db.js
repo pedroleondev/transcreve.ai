@@ -413,6 +413,21 @@ async function initDatabaseSqlite() {
       )
     `);
 
+    // T-38: Dicionário de correções pessoal por usuário com contagem de acertos
+    await runAsync(`
+      CREATE TABLE IF NOT EXISTS user_glossary (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        wrong TEXT NOT NULL,
+        correct TEXT NOT NULL,
+        hit_count INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+      )
+    `);
+    await runAsync(`CREATE INDEX IF NOT EXISTS idx_user_glossary_user ON user_glossary(user_id, wrong)`);
+
     const workerColumns = await allAsync('PRAGMA table_info(transcriptions)');
     for (const [name, type] of [['worker_attempts', 'INTEGER NOT NULL DEFAULT 0'], ['worker_started_at', 'DATETIME']]) {
       if (!workerColumns.some(column => column.name === name)) await runAsync('ALTER TABLE transcriptions ADD COLUMN ' + name + ' ' + type);
@@ -494,6 +509,26 @@ async function initDatabasePostgres() {
       console.log(`Adicionando coluna "${col}" na tabela "transcriptions" (PostgreSQL)...`);
       await runAsync(`ALTER TABLE transcriptions ADD COLUMN ${col} TEXT`);
     }
+  }
+
+  // T-38: Tabela user_glossary no Postgres caso o banco já existisse
+  const pgUserGlossary = await allAsync(
+    `SELECT table_name FROM information_schema.tables WHERE table_name = 'user_glossary'`
+  );
+  if (!pgUserGlossary.length) {
+    console.log('Criando tabela "user_glossary" (PostgreSQL)...');
+    await runAsync(`
+      CREATE TABLE IF NOT EXISTS user_glossary (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        wrong TEXT NOT NULL,
+        correct TEXT NOT NULL,
+        hit_count INTEGER DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_glossary_user ON user_glossary(user_id, wrong);
+    `);
   }
   console.log('Tabelas PostgreSQL verificadas/criadas com sucesso.');
   await seedCoreData();

@@ -19,6 +19,8 @@
   "author": "Antigravity",
   "license": "MIT",
   "dependencies": {
+    "altcha": "2.3.0",
+    "altcha-lib": "1.4.1",
     "archiver": "^7.0.1",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
