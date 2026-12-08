@@ -50,6 +50,8 @@
 | T-37 | Edição de transcrição em qualquer modo + correção rápida de palavra (selecionar → corrigir) | 🔴 P0 | DONE |
 | T-38 | Dicionário pessoal de correções com aprendizado (determinístico + fuzzy via IA/JEV) + comunidade opt-in | 🔴 P0 | DOING |
 | T-39 | Programa de afiliados (link pessoal, desconto na indicação, comissão) — fase 2 da comunidade | 🟡 P2 | TODO |
+| T-40 | YouTube sem cookies: download só de áudio via proxy residencial (Apify Proxy) + progresso da importação | 🔴 P0 | TODO |
+| T-41 | SRT com segmentação configurável (máx. palavras/segundos/caracteres, quebra por frase) | 🟡 P2 | TODO |
 
 **Ordeiro de execução (remodelado 28/09 — virada SaaS):** **T-08** (Postgres, fundação) → T-07 (cotas) → T-13 (export em massa) → T-28 (landing/cadastro) → T-27 (Asaas) → T-32 (deploy) → T-29 (UX/UI, pode correr em paralelo desde a Fase 1) → T-09 · T-11 · T-30 → T-26 → T-21 · T-22 · T-31 · T-33.
 Métrica de escala assumida: 35 mil usuários em 6 meses, billing via Asaas, deploy em KVM2/Portainer. T-08 vai primeiro porque billing, cadastro e API pública todos escrevem no banco — em SQLite seriam `SQLITE_BUSY` na primeira campanha.
@@ -974,3 +976,20 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 - [ ] YouTube em produção depende do admin colar cookies (ação do dono).
 
 **Evidência:** `tests/glossary_unit.js` 5/5; `tests/e2e_fixes.js` **15/15** numa instância descartável na KVM2 (Postgres isolado, IA mock) usando o MP4 real que falhou (upload → concluído, edição, correção rápida, dicionário automático, YouTube com erro explicativo, retry, cookies sem vazamento, aprimoramento com JEV). Interface conferida no navegador (balão de correção, Meu dicionário, cartão do YouTube).
+
+---
+
+### T-40 — YouTube sem cookies (proxy residencial, só áudio)
+
+**Por quê:** cookies não escalam para ~1.000 usuários. Benchmark do concorrente em [benchmark-turboscribe.md](benchmark-turboscribe.md): ele baixa o áudio no servidor (sem legenda do YouTube) e transcreve com Whisper.
+**Contexto:** `services/urlfetch.js` (`downloadWithYtDlp`, `YTDLP_PROXY`), `deploy/portainer-stack.yml`.
+- [ ] Formato só áudio (`bestaudio[abr<=70]/bestaudio`) para reduzir banda.
+- [ ] `YTDLP_PROXY` apontando para o Apify Proxy `RESIDENTIAL` (senha só no serviço Swarm, nunca no repo); conferir custo por GB.
+- [ ] Progresso real da importação na UI (percentual do yt-dlp).
+- [ ] Cookies viram fallback opcional do admin, não o caminho principal.
+**Aceite:** link do vídeo de teste transcreve em produção sem cookies; custo por hora de áudio registrado aqui.
+
+### T-41 — SRT com segmentação configurável
+
+**Contexto:** exportação SRT/VTT no `server.js`; benchmark (TurboScribe oferece máx. palavras / segundos / caracteres por segmento e "nova frase abre segmento").
+**Aceite:** opções no modal de exportação; SRT gerado respeita os limites; teste unitário.
