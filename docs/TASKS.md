@@ -42,13 +42,13 @@
 | T-29 | Reformulação UX/UI "Obsidian Wave" (4 fases; absorve T-12/T-14) | 🟠 P1 | DONE |
 | T-30 | API pública + webhooks: chave API pessoal por usuário (n8n, automações, LLMs) | 🟡 P2 | DONE |
 | T-31 | MCP server / skills sobre a API | 🟢 P3 | TODO |
-| T-32 | Deploy GHCR + Portainer (KVM2/PegazusNet) + atualização automática | 🟠 P1 | DOING |
+| T-32 | Deploy contínuo na KVM2: CI no GitHub + agente no servidor (build, backup, rollback) | 🟠 P1 | DONE |
 | T-33 | Gravador de voz (waveform, pausar, idioma) | 🟢 P3 | TODO |
 | T-34 | Mobile da tela de detalhe: painel lateral antes do miolo, Fonte/Coluna adaptados, toolbar enxuta | 🟡 P2 | DONE |
 | T-35 | Pool de chaves OpenRouter do dono (balanceamento + circuit breaker) + JEV só no plano Ouro + remoção final do BYOK | 🔴 P0 | DONE |
 | T-36 | Observabilidade admin: consumo de cota por usuário + visão financeira (receita × custo IA × margem) | 🟡 P2 | DONE |
-| T-37 | Edição de transcrição em qualquer modo + correção rápida de palavra (selecionar → corrigir) | 🔴 P0 | TODO |
-| T-38 | Dicionário pessoal de correções com aprendizado (determinístico + fuzzy via IA/JEV) + comunidade opt-in | 🔴 P0 | TODO |
+| T-37 | Edição de transcrição em qualquer modo + correção rápida de palavra (selecionar → corrigir) | 🔴 P0 | DONE |
+| T-38 | Dicionário pessoal de correções com aprendizado (determinístico + fuzzy via IA/JEV) + comunidade opt-in | 🔴 P0 | DOING |
 | T-39 | Programa de afiliados (link pessoal, desconto na indicação, comissão) — fase 2 da comunidade | 🟡 P2 | TODO |
 
 **Ordeiro de execução (remodelado 28/09 — virada SaaS):** **T-08** (Postgres, fundação) → T-07 (cotas) → T-13 (export em massa) → T-28 (landing/cadastro) → T-27 (Asaas) → T-32 (deploy) → T-29 (UX/UI, pode correr em paralelo desde a Fase 1) → T-09 · T-11 · T-30 → T-26 → T-21 · T-22 · T-31 · T-33.
@@ -837,7 +837,7 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 ---
 
 ### T-32 — Deploy one-click (Portainer/KVM2, imagem Docker Hub, INSTALL)
-**Estado:** DOING (reaberta 20/10/2026) · **Prioridade:** 🟠 P1 · **Depende de:** T-08 (fase 2), T-27 (Asaas), T-28 (landing)
+**Estado:** DONE (07/12/2026) · **Prioridade:** 🟠 P1 · **Depende de:** T-08 (fase 2), T-27 (Asaas), T-28 (landing)
 **Por quê:** o deploy oficial roda no Portainer do KVM2 (swarm ORION, rede PegazusNet, Traefik externo com Let's Encrypt). O caminho devia ser: push na main → imagem publicada no Docker Hub → stack sobe no Portainer preenchendo envs. Antes disso, o compose era só dev (bind-mount de código, segredos default, cert autoassinado).
 **Contexto adicional (20/10):** `db.js:20-30`, `server.js:1-55`, `README.md`, `.gitignore`, `package.json`, diagnóstico SSH da KVM (serviços/labels/logs, sem segredos).
 **Contexto:** `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `deploy/portainer-stack.yml` (novo), `.github/workflows/docker-publish.yml` (novo), `.env.example`, `docs/INSTALL.md`
@@ -860,9 +860,13 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 - Validação: node --test tests/deploy-portainer.js **4/4 PASS**; node --check scripts/deploy-portainer.js PASS; docker stack config PASS com valores de teste e rejeição esperada de senha vazia; git diff --check PASS.
 - Suíte geral executada no container local: docker exec transcreveai-app node test_suite.js **41/85 PASS**. Falha inicial de autenticação do admin da suíte (e-mail fixo admin@turboscribe.local); testes dependentes retornaram 401. Não representa validação ponta a ponta do deploy; não alterar credenciais existentes para fazer a suíte passar.
 - **20/10 — correção operacional autorizada:** volume falou_pgdata confirmado vazio (0 entradas, sem PG_VERSION). Credenciais geradas em /root/falou-ai/initial-credentials.json (0600); backup das specs anteriores no mesmo diretório. Via SSH, senha do banco e admin pedro.leon23@gmail.com definidos, DATABASE_URL substituída por PG*, concorrência 1/2. HTTPS /api/health retornou {"ok":true,"uptime_seconds":60}; /app carregou a tela de login. Após timeouts transitórios, SSH voltou: app 1/1 e banco 1/1 confirmados; login via POST /api/auth/login dentro do container retornou 200 com token.
-- [ ] Sincronizar as envs e o YAML salvos no Portainer com a correção operacional (token ainda pendente; não redeployar a definição antiga vazia).
-- [ ] Configurar variáveis/token no GitHub e habilitar job de deploy.
-- [ ] Confirmar 1/1, login, transcrição real e atualização automática na KVM antes de marcar DONE.
+- [x] ~~Portainer API/GHCR/Watchtower~~ substituídos (07/12/2026): o servidor puxa a main, espera a CI e implanta sozinho. Nenhum segredo no GitHub. Envs vivem no serviço swarm; não usar "Update the stack" no Portainer.
+- [x] Atualização automática confirmada na KVM.
+
+**Fechamento — 07/12/2026:**
+- Diagnóstico: produção rodava a main de 07/10 (00059ba) + hotfix manual de exportação (`falou-ai:filename-fix-20261026`); o trabalho local (T-28, T-38 backend) nunca tinha subido. Watchtower não atualizava serviço swarm.
+- Pipeline: `.github/workflows/ci.yml` (sintaxe, testes unitários, build da imagem) + `deploy/server/falou-deploy.sh` (timer systemd 1 min): CI verde → build `falou-ai:<sha>` → smoke test → `pg_dump` → `docker service update` com rollback → confere `/api/health` com `version`. Watchtower removido da stack.
+- Evidência: commit 41f75fb implantado pelo agente em ~1,5 min após CI verde; `/api/health` → `"version":"41f75fbd9144"`; 10 transcrições preservadas; backup `pre-deploy-*.dump` gerado. Skill `.claude/skills/deploy` documenta o fluxo.
 
 ---
 
@@ -946,3 +950,27 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 
 **Evidência:**
 - **05/10/2026:** rota `GET /api/admin/usage` em `server.js` (cutoff de 24h/30d calculado em JS — comparável lexicamente no SQLite e coercível no Postgres, mesmo padrão do `getQuotaState` T-08; MRR via `billing.getPlanCatalog()`; suspenso não conta receita). Aba nova entre "Chaves OpenRouter API" e "Modos & Modelos IA" (`index.html` + `loadAdminUsage`/`saveUnitCost` no `app.js`). Limiter do T-15 agora lê `KEY_AUTH_MAX_FAILURES`/`KEY_AUTH_WINDOW_MINUTES` do env com defaults idênticos ao contrato original. **Testes:** `test_suite.js` 130/130 (valida o bloqueio de 6ª tentativa — comprova a normalização), `tests/ui_regressions.js` 13/13, endpoint validado com login real (financial + 4 usuários + 401 anônimo), screenshot `docs/screenshots/admin-usage/1-admin-usage.png` (`tests/shot_admin_usage.js`, Edge headless CDP, perfil temporário removido).
+
+---
+
+### T-37 / T-38 / T-11 — Correções de 07/12/2026 (edição, dicionário, YouTube)
+
+**Relato do dono:** link do YouTube não transcreve; vídeo baixado e enviado também não; edição não funciona; sem dicionário; JEV "não serve para nada".
+
+**Causas encontradas (logs + banco de produção):**
+- YouTube: o IP da KVM2 é bloqueado pelo YouTube ("Sign in to confirm you're not a bot") em todos os clientes do yt-dlp, inclusive na versão mais nova. Só cookies de conta logada (ou proxy) resolvem. O "Tentar de novo" do link falho mandava caminho vazio ao ffmpeg (`Error opening input file /app`).
+- Vídeo enviado: o upload nunca chegou ao servidor (Traefik sem POST `/api/transcribe`): o campo de link ainda preenchido tinha prioridade e o arquivo era ignorado — o envio repetiu o link.
+- Edição: no modo texto contínuo (sem tempos) nada era editável e "Salvar" mandava zero segmentos → 400.
+- JEV: nunca executado em produção (0 linhas em `ai_analyses`); só roda ao clicar "Aprimorar" (Resumo IA).
+- Dicionário: o pessoal existia só no backend local; `\b` do JS quebrava palavras acentuadas; contagem de acertos nunca contava (testava o termo já substituído).
+
+**Entregue:**
+- [x] YouTube: yt-dlp do PyPI a cada build + `--js-runtimes node`; cookies colados em Admin → Configurações → "YouTube — cookies" (cifrados, nunca saem pela API), botão "Testar download"; `YTDLP_PROXY` opcional; mensagem de bloqueio explica o que fazer.
+- [x] "Tentar de novo" em link baixa de novo; pipeline recusa linha sem arquivo com mensagem clara.
+- [x] Arquivo e link exclusivos: o último escolhido vale.
+- [x] T-37: texto contínuo editável; "Corrigir palavra" (selecionar em qualquer modo → balão → corrige em toda a transcrição, opção de salvar no dicionário); rota `POST /api/transcriptions/:id/replace`.
+- [x] T-38: `services/glossary.js` com fronteira Unicode e caixa preservada; aplicado automaticamente em toda transcrição nova; "Aplicar dicionário" (`POST /api/transcriptions/:id/apply-dictionary`); "Meu dicionário" na Conta.
+- [ ] T-38 restante: correção fuzzy via IA/JEV e comunidade opt-in.
+- [ ] YouTube em produção depende do admin colar cookies (ação do dono).
+
+**Evidência:** `tests/glossary_unit.js` 5/5; `tests/e2e_fixes.js` **15/15** numa instância descartável na KVM2 (Postgres isolado, IA mock) usando o MP4 real que falhou (upload → concluído, edição, correção rápida, dicionário automático, YouTube com erro explicativo, retry, cookies sem vazamento, aprimoramento com JEV). Interface conferida no navegador (balão de correção, Meu dicionário, cartão do YouTube).
