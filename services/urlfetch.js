@@ -121,6 +121,15 @@ const BOT_CHECK = /confirm you.?re not a bot|sign in to confirm/i;
 // Senha errada ou sem saldo no provedor do proxy (HTTP 407 no túnel).
 const PROXY_AUTH = /\b407\b|Proxy Authentication/i;
 const PROXY_AUTH_MSG = 'O proxy recusou a autenticação (407): confira a senha e o saldo do proxy residencial em Admin → YouTube (na Apify: Proxy → Connection).';
+// Túnel recusado (403): o grupo do proxy não pode acessar o site (ex.: grupo
+// de datacenter da Apify para o YouTube) ou o plano não inclui o grupo.
+const PROXY_FORBIDDEN = /Tunnel connection failed: 403|CONNECT tunnel failed, response 403/i;
+const PROXY_FORBIDDEN_MSG = 'O provedor do proxy recusou o acesso ao YouTube (403): o grupo de proxy configurado não serve para o YouTube ou não está no seu plano. Use o grupo RESIDENTIAL (na Apify: Proxy → Residential) em Admin → YouTube.';
+function proxyConfigError(text) {
+  if (PROXY_AUTH.test(text)) return PROXY_AUTH_MSG;
+  if (PROXY_FORBIDDEN.test(text)) return PROXY_FORBIDDEN_MSG;
+  return null;
+}
 
 // Áudio ~50–80 kbps basta para o Whisper (que reamostra para 16 kHz mono) e
 // corta a banda do proxy: ~0,5 MB por minuto em vez de vídeo inteiro.
@@ -136,6 +145,20 @@ function buildProxyUrl(raw) {
   if (/^(https?|socks5h?):\/\//i.test(v)) return v;
   if (/^[\w-]{6,200}$/.test(v)) return `http://groups-RESIDENTIAL:${v}@proxy.apify.com:8000`;
   return null;
+}
+
+// Apify Proxy rotaciona o IP a cada conexão; o YouTube amarra a URL do áudio
+// ao IP que pediu os metadados (outro IP = 403 no download). Cada tentativa
+// fixa uma sessão (`,session-<id>` no usuário) — mesmo IP do início ao fim, e
+// a próxima tentativa ganha um IP novo.
+function withProxySession(proxyUrl) {
+  try {
+    const u = new URL(proxyUrl);
+    if (!/(^|\.)proxy\.apify\.com$/i.test(u.hostname) || /session-/.test(decodeURIComponent(u.username))) return proxyUrl;
+    const sid = 'falou' + Math.random().toString(36).slice(2, 12);
+    u.username = u.username + ',session-' + sid;
+    return u.toString().replace(/\/$/, '');
+  } catch (_) { return proxyUrl; }
 }
 
 // Nunca expor a senha do proxy em mensagens/logs.
@@ -168,12 +191,12 @@ async function prepareCookies(destPrefix) {
 function planAttempts(kind, proxy, cookiesFile) {
   const attempts = [];
   if (kind === 'youtube') {
-    if (proxy) attempts.push({ via: 'proxy', proxy }, { via: 'proxy', proxy });
+    if (proxy) attempts.push({ via: 'proxy', proxy: withProxySession(proxy) }, { via: 'proxy', proxy: withProxySession(proxy) });
     if (cookiesFile) attempts.push({ via: 'cookies', cookiesFile });
     if (!attempts.length) attempts.push({ via: 'direct' });
   } else {
     attempts.push({ via: 'direct' });
-    if (proxy) attempts.push({ via: 'proxy', proxy });
+    if (proxy) attempts.push({ via: 'proxy', proxy: withProxySession(proxy) });
   }
   return attempts;
 }
@@ -263,8 +286,8 @@ function runYtDlp(url, destPrefix, maxBytes, attempt, onProgress) {
         reject(Object.assign(new Error('O YouTube bloqueou o download (verificação anti-robô).'), { botCheck: true }));
         return;
       }
-      if (attempt.via === 'proxy' && PROXY_AUTH.test(tail)) {
-        reject(new Error(PROXY_AUTH_MSG));
+      if (attempt.via === 'proxy' && proxyConfigError(tail)) {
+        reject(new Error(proxyConfigError(tail)));
         return;
       }
       if (/private video|video unavailable|has been removed|copyright|age.?restrict|confirm your age|members.?only|not available in your country/i.test(tail)) {
@@ -345,8 +368,8 @@ async function checkYoutubeAccess(url, tmpDir) {
         child.on('error', e => resolve({ ok: false, via: attempt.via, error: redact(e.message) }));
         child.on('close', code => resolve(code === 0
           ? { ok: true, via: attempt.via, title: out.trim().split('\n').pop(), ms: Date.now() - started }
-          : (attempt.via === 'proxy' && PROXY_AUTH.test(err))
-            ? { ok: false, via: attempt.via, bot_check: false, proxy_auth: true, error: PROXY_AUTH_MSG }
+          : (attempt.via === 'proxy' && proxyConfigError(err))
+            ? { ok: false, via: attempt.via, bot_check: false, proxy_auth: PROXY_AUTH.test(err), proxy_forbidden: PROXY_FORBIDDEN.test(err), error: proxyConfigError(err) }
             : { ok: false, via: attempt.via, bot_check: BOT_CHECK.test(err), error: redact(err.split('\n').filter(Boolean).pop() || `yt-dlp saiu com código ${code}`) }));
       });
       if (last.ok) break;

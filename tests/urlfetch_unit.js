@@ -117,3 +117,28 @@ test('senha do proxy recusada (407) vira mensagem clara, sem a senha', { skip: i
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Apify: cada tentativa fixa uma sessão (mesmo IP no download, IP novo na próxima)', () => {
+  const a = urlfetch.planAttempts('youtube', 'http://groups-RESIDENTIAL:pw@proxy.apify.com:8000', null);
+  const users = a.map(x => new URL(x.proxy).username);
+  assert.ok(users.every(u => /^groups-RESIDENTIAL,session-falou[a-z0-9]+$/.test(u)), users.join(' '));
+  assert.notStrictEqual(users[0], users[1]);
+  const other = urlfetch.planAttempts('youtube', 'http://u:p@outro.proxy:8000', null);
+  assert.strictEqual(other[0].proxy, 'http://u:p@outro.proxy:8000');
+});
+
+test('grupo de proxy recusado pela Apify (403) vira mensagem que manda usar RESIDENTIAL', { skip: isWin && 'yt-dlp falso precisa de shebang (Linux/CI)' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'falou-uf-'));
+  process.env.YTDLP_BIN = fake;
+  process.env.FAKE_YTDLP_LOG = path.join(dir, 'calls.log');
+  urlfetch.proxyProvider = async () => 'http://groups-forbidden:SEGREDO@proxy.apify.com:8000';
+  urlfetch.cookieProvider = async () => null;
+  try {
+    const check = await urlfetch.checkYoutubeAccess('https://www.youtube.com/watch?v=abc', dir);
+    assert.strictEqual(check.proxy_forbidden, true);
+    assert.match(check.error, /RESIDENTIAL/);
+    assert.ok(!JSON.stringify(check).includes('SEGREDO'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

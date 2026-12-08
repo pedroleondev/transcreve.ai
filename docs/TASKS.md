@@ -988,7 +988,9 @@ Recomendação: **A agora** (uma sessão, resolve 80% para reunião/ligação co
 - [x] Ordem das tentativas: YouTube = proxy, proxy (IP novo a cada conexão) → cookies → direto só se não houver nenhum; outros sites = direto → proxy. Vídeo privado/removido/limite de tamanho não insiste. Senha do proxy nunca aparece em mensagem (`redact`).
 - [x] Importação em segundo plano: `/api/transcribe/url` responde 202 na hora (`processing`/`downloading`), a lista e o modal mostram "Baixando… N%" (progresso do yt-dlp via `--progress-template`), e o modal troca a URL pelo título. "Tentar de novo" baixa outra vez em segundo plano. Reinício do servidor no meio do download → `failed` com instrução (não volta para a fila sem arquivo). A API pública (`/api/v1`) mantém o contrato síncrono.
 - [x] Cookies viraram plano B opcional no mesmo cartão.
-- [ ] Dono: criar/confirmar o Apify Proxy residencial e colar a senha no painel; registrar aqui o custo real por hora de áudio.
+- [x] Apify: cada tentativa fixa uma sessão (`,session-<id>` no usuário) — o YouTube amarra a URL do áudio ao IP dos metadados; IP trocando no meio = 403.
+- [x] Erros de configuração do proxy viram mensagem clara: 407 (senha/saldo) e 403 no túnel (grupo não permitido).
+- [ ] Dono: ativar o grupo **RESIDENTIAL** na Apify e colar a URL/senha no painel; registrar aqui o custo real por hora de áudio. (08/12: o grupo de datacenter `BUYPROXIES…` do plano foi testado em produção e a Apify recusou o túnel para o YouTube com 403.)
 **Aceite:** link do vídeo de teste transcreve em produção sem cookies; custo por hora de áudio registrado aqui.
 
 **Evidência (08/12/2026):** `tests/urlfetch_unit.js` (yt-dlp falso: proxy → progresso 25/50/99 e título; proxy bloqueado 2x → cookies; senha nunca na mensagem; privado não insiste; sem sobras no disco) roda na CI e dentro da imagem. `tests/e2e_fixes.js` atualizado para o fluxo assíncrono e para o proxy (inválido = 400, senha não vaza em nenhuma API, teste com proxy falso responde `ok:false` sem a senha).

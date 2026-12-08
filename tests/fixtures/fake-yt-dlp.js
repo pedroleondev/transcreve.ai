@@ -17,6 +17,11 @@ if (/badauth/.test(proxy)) {
 `);
   process.exit(1);
 }
+if (/forbidden/.test(proxy)) {
+  process.stderr.write(`ERROR: [youtube] x: Unable to download API page: ('Unable to connect to proxy', OSError('Tunnel connection failed: 403 Forbidden'))
+`);
+  process.exit(1);
+}
 if (/private/.test(url)) {
   process.stderr.write('ERROR: [youtube] abc: Private video. Sign in if you\'ve been granted access to this video\n');
   process.exit(1);
